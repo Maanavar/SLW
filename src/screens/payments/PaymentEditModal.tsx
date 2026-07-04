@@ -31,6 +31,9 @@ export function PaymentEditModal({
     payment?.paymentMode || 'Cash'
   );
   const [notes, setNotes] = useState(payment?.notes || '');
+  const [paymentForMonth, setPaymentForMonth] = useState(payment?.paymentForMonth || '');
+  const [paymentForFromDate, setPaymentForFromDate] = useState(payment?.paymentForFromDate || '');
+  const [paymentForDate, setPaymentForDate] = useState(payment?.paymentForDate || '');
   const [isSaving, setIsSaving] = useState(false);
   const [isDeleting, setIsDeleting] = useState(false);
 
@@ -41,6 +44,9 @@ export function PaymentEditModal({
       setPaymentDate(payment.date);
       setPaymentMode(payment.paymentMode);
       setNotes(payment.notes || '');
+      setPaymentForMonth(payment.paymentForMonth || '');
+      setPaymentForFromDate(payment.paymentForFromDate || '');
+      setPaymentForDate(payment.paymentForDate || '');
     }
   }, [payment, isOpen]);
 
@@ -64,6 +70,9 @@ export function PaymentEditModal({
         date: paymentDate,
         paymentMode,
         notes: notes || undefined,
+        paymentForMonth: paymentForMonth || undefined,
+        paymentForFromDate: paymentForFromDate || undefined,
+        paymentForDate: paymentForDate || undefined,
       });
       toast.success('Success', 'Payment updated successfully');
       onClose();
@@ -79,7 +88,7 @@ export function PaymentEditModal({
     if (!payment) return;
 
     const confirmed = window.confirm(
-      `Are you sure you want to delete this payment of ${formatCurrency(payment.amount)}?\n\nThis action cannot be undone.`
+      `Delete payment of ${formatCurrency(payment.amount)}?\n\nThis will remove the payment record. Customer balance and invoice amounts will be recalculated based on remaining payments.\n\nThis action cannot be undone.`
     );
 
     if (!confirmed) return;
@@ -163,6 +172,52 @@ export function PaymentEditModal({
             onChange={(e) => setNotes(e.target.value)}
             rows={3}
           />
+        </div>
+
+        <div className="form-group">
+          <label className="form-label">Payment Scope (Optional)</label>
+          <p className="form-hint">Leave blank if this payment has no specific scope</p>
+
+          <div className="form-group">
+            <label className="form-label" htmlFor="edit-month">
+              For Month (YYYY-MM)
+            </label>
+            <input
+              id="edit-month"
+              type="text"
+              className="form-input"
+              placeholder="e.g., 2024-05"
+              value={paymentForMonth}
+              onChange={(e) => setPaymentForMonth(e.target.value)}
+              pattern="\d{4}-\d{2}"
+            />
+          </div>
+
+          <div className="form-group">
+            <label className="form-label" htmlFor="edit-from-date">
+              From Date (YYYY-MM-DD)
+            </label>
+            <input
+              id="edit-from-date"
+              type="date"
+              className="form-input"
+              value={paymentForFromDate}
+              onChange={(e) => setPaymentForFromDate(e.target.value)}
+            />
+          </div>
+
+          <div className="form-group">
+            <label className="form-label" htmlFor="edit-to-date">
+              To Date (YYYY-MM-DD)
+            </label>
+            <input
+              id="edit-to-date"
+              type="date"
+              className="form-input"
+              value={paymentForDate}
+              onChange={(e) => setPaymentForDate(e.target.value)}
+            />
+          </div>
         </div>
 
         <div className="payment-edit-actions">

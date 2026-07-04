@@ -42,7 +42,7 @@ interface RecordPaymentModalProps {
 }
 
 export function RecordPaymentModal({ isOpen, onClose }: RecordPaymentModalProps) {
-  const { payments, addPayment, jobs, updateJob, updateCustomer } = useDataStore();
+  const { payments, addPayment, jobs } = useDataStore();
   const { data: allCustomers = [] } = useCustomersQuery();
   const toast = useToast();
   const { errors: fieldErrors, validate: validateFields, clearError, clearAll: clearFieldErrors } = useFormErrors<z.infer<typeof corePaymentSchema>>();
@@ -127,36 +127,10 @@ export function RecordPaymentModal({ isOpen, onClose }: RecordPaymentModalProps)
   const getOutstandingForJob = (job: Job) =>
     Math.max(0, getJobFinalBillValue(job) - getJobPaidAmount(job));
 
-  const applyPaymentAcrossJobs = async (
-    targetJobs: Job[],
-    amountToAllocate: number,
-    mode: Payment['paymentMode']
-  ) => {
-    let remaining = amountToAllocate;
-    const orderedJobs = [...targetJobs].sort(
-      (a, b) => a.date.localeCompare(b.date) || a.id - b.id
-    );
-
-    for (const job of orderedJobs) {
-      if (remaining <= 0) break;
-      const pending = getOutstandingForJob(job);
-      if (pending <= 0) continue;
-
-      const allocated = Math.min(remaining, pending);
-      const newPaid = getJobPaidAmount(job) + allocated;
-      await updateJob(job.id, {
-        paidAmount: newPaid,
-        paymentStatus:
-          Math.abs(newPaid - getJobFinalBillValue(job)) < 0.01
-            ? 'Paid'
-            : 'Partially Paid',
-        paymentMode: mode,
-      });
-      remaining -= allocated;
-    }
-
-    return remaining;
-  };
+  // NOTE: Job paidAmount is now calculated from payment vouchers (single source of truth).
+  // We no longer write paidAmount as a side effect. This prevents divergence between
+  // the payment ledger and job state when payments are edited or deleted.
+  // See: https://github.com/siva-lathe-works/issues/payment-sync
 
   const handleSubmit = async (e: FormEvent) => {
     e.preventDefault();
@@ -246,47 +220,6 @@ export function RecordPaymentModal({ isOpen, onClose }: RecordPaymentModalProps)
       };
 
       await addPayment(newPayment);
-
-      // Job paidAmount updates are best-effort; locked-month jobs are skipped.
-      // The payment voucher above is the source of truth for balance.
-      try {
-        if (isSettled) {
-          const remaining = await applyPaymentAcrossJobs(
-            customerJobs,
-            totalAmount,
-            finalMode
-          );
-          if (remaining > 0) {
-            await updateCustomer(selectedCustomer.id, {
-              advanceBalance: (selectedCustomer.advanceBalance || 0) + remaining,
-            });
-          }
-        } else if (paymentScope !== 'manual') {
-          const remaining = await applyPaymentAcrossJobs(scopedJobs, totalAmount, finalMode);
-          if (remaining > 0) {
-            await updateCustomer(selectedCustomer.id, {
-              advanceBalance: (selectedCustomer.advanceBalance || 0) + remaining,
-            });
-          }
-        } else {
-          const outstanding = jobs.filter(j =>
-            j.customerId === selectedCustomer.id && getJobFinalBillValue(j) - getJobPaidAmount(j) > 0
-          );
-          const remaining = await applyPaymentAcrossJobs(
-            outstanding,
-            totalAmount,
-            finalMode
-          );
-          if (remaining > 0) {
-            await updateCustomer(selectedCustomer.id, {
-              advanceBalance: (selectedCustomer.advanceBalance || 0) + remaining,
-            });
-          }
-        }
-      } catch {
-        // Job updates failed (e.g. locked month) — payment voucher is saved and
-        // balance will be calculated from payment records.
-      }
 
       toast.success('Payment recorded', `${formatCurrency(totalAmount)} for ${selectedCustomer.name}`);
       resetForm();

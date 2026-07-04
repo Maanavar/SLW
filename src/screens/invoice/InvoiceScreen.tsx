@@ -6,7 +6,12 @@ import { formatCurrency } from '@/lib/currencyUtils';
 import { getLocalDateString } from '@/lib/dateUtils';
 import { getJobFinalBillValue, isMahalingamCustomer } from '@/lib/jobUtils';
 import { getPaymentEffectivePeriodKey } from '@/lib/reportUtils';
-import { buildAccountingCollectionTotals, calculateCustomerBalanceAmounts } from '@/lib/customerBalanceUtils';
+import {
+  buildAccountingCollectionTotals,
+  calculateCustomerBalanceAmounts,
+  getAccountingPaymentsBefore,
+  getAccountingPaymentsInRange,
+} from '@/lib/customerBalanceUtils';
 import { isWagenAutosCustomerLabel } from '@/constants/customers';
 import { SearchableSelect } from '@/components/ui/SearchableSelect';
 import { useToast } from '@/hooks/useToast';
@@ -214,14 +219,15 @@ export function InvoiceScreen() {
 
   const periodPayments = useMemo(() => {
     if (!periodStart) return [];
-    const periodMonthKey = periodStart.substring(0, 7);
-    return customerPayments.filter((p) => {
-      const effectiveKey = getPaymentEffectivePeriodKey(p);
+    if (isMonthly) {
       // For monthly billing, match by effective accounting period month
-      if (isMonthly) return effectiveKey === periodMonthKey;
-      // For date-range billing, match by physical date within range (as before)
-      return p.date >= periodStart && p.date <= periodEnd;
-    });
+      const periodMonthKey = periodStart.substring(0, 7);
+      return customerPayments.filter((p) => getPaymentEffectivePeriodKey(p) === periodMonthKey);
+    }
+    // For date-range billing, match by the payment's accounting range so explicit
+    // scope (paymentForMonth / paymentForDate / paymentForFromDate) overrides the
+    // physical payment date — payments scoped to other periods stay out.
+    return getAccountingPaymentsInRange(customerPayments, { from: periodStart, to: periodEnd });
   }, [customerPayments, periodStart, periodEnd, isMonthly]);
 
   const periodResidualPaid = useMemo(() => {
@@ -236,10 +242,9 @@ export function InvoiceScreen() {
     const priorJobs = customerJobs.filter((j) => j.date < periodStart);
     const billedBefore = priorJobs.reduce((s, j) => s + getJobFinalBillValue(j), 0);
 
-    const priorPayments = customerPayments.filter((p) => {
-      if (isMonthly) return getPaymentEffectivePeriodKey(p) < periodMonthKey;
-      return p.date < periodStart;
-    });
+    const priorPayments = isMonthly
+      ? customerPayments.filter((p) => getPaymentEffectivePeriodKey(p) < periodMonthKey)
+      : getAccountingPaymentsBefore(customerPayments, periodStart);
     const paidBefore = selectedCustomer
       ? buildAccountingCollectionTotals(priorJobs, priorPayments, customerPayments).get(selectedCustomer.id) || 0
       : 0;

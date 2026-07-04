@@ -18,7 +18,6 @@ import {
 } from '@/constants/customers';
 import {
   getJobCardPaymentSummary,
-  getJobFinalBillValue,
   getJobWorkerCommissionExpense,
   groupJobsByCard,
   isAgentWorkJob,
@@ -147,7 +146,7 @@ function getJobDateRange(jobs: Job[]): { from: string; to: string } {
 }
 
 export function PaymentSettlementScreen() {
-  const { jobs, payments, getCustomer, addPayment, updateJob, ensureRangeLoaded } = useDataStore();
+  const { jobs, payments, getCustomer, addPayment, ensureRangeLoaded } = useDataStore();
   const { data: customers = [] } = useCustomersQuery();
   const toast = useToast();
   const today = getLocalDateString(new Date());
@@ -510,17 +509,9 @@ export function PaymentSettlementScreen() {
       };
 
       await addPayment(newPayment);
-
-      await Promise.all(
-        row.jobs.map((job) =>
-          updateJob(job.id, {
-            paidAmount: getJobFinalBillValue(job),
-            paymentStatus: 'Paid',
-            paymentMode: finalMode,
-          })
-        )
-      );
-      toast.success('Settled', `${row.cardId} payment posted and marked paid.`);
+      // Job paidAmount is now calculated from payment records (single source of truth).
+      // We no longer write paidAmount as a side effect to prevent sync divergence.
+      toast.success('Settled', `${row.cardId} payment posted.`);
       closeSettlementPreview();
     } catch (error) {
       toast.error('Error', error instanceof Error ? error.message : 'Failed to settle this job card');
