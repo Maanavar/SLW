@@ -13,7 +13,7 @@ export const EXPENSE_CATEGORIES = [
 ] as const;
 
 export const JOB_FLOW_TYPES = ['slw_work', 'agent_work'] as const;
-export const RMP_HANDLERS = ['Bhai', 'Raja'] as const;
+export const RMP_HANDLERS = ['Bhai', 'Raja', 'Boopathy'] as const;
 export const INVOICE_GROUPS = ['rmp', 'ww', 'nm'] as const;
 export const SHARE_TYPES = ['percentage', 'fixed'] as const;
 

@@ -1,11 +1,14 @@
 import { useEffect, useMemo, useState } from 'react';
 import { type Job } from '@/types';
 import { formatCurrency } from '@/lib/currencyUtils';
-import { getJobFinalBillValue } from '@/lib/jobUtils';
 import { calculateVoucherAwareJobOutstanding, type JobOutstandingAmount } from '@/lib/customerBalanceUtils';
+import { buildBalanceSettlementVouchers } from '@/lib/balanceSettlement';
+import { getLocalDateString } from '@/lib/dateUtils';
 import { type CustomerBalance } from './CustomerBalancesTable';
 import { useDataStore } from '@/stores/dataStore';
 import { useToast } from '@/hooks/useToast';
+
+type SettlementMode = 'Cash' | 'UPI' | 'Bank' | 'Cheque';
 
 interface CustomerBillsOverlayProps {
   customer: CustomerBalance;
@@ -14,11 +17,13 @@ interface CustomerBillsOverlayProps {
 }
 
 export function CustomerBillsOverlay({ customer, jobs, onClose }: CustomerBillsOverlayProps) {
-  const { payments, updateJob } = useDataStore();
+  const { payments, addPayment } = useDataStore();
   const toast = useToast();
+  const today = getLocalDateString(new Date());
   const [settlingJobId, setSettlingJobId] = useState<number | null>(null);
   const [isSettlingAll, setIsSettlingAll] = useState(false);
-  const [settlementMode, setSettlementMode] = useState<'Cash' | 'UPI' | 'Bank' | 'Cheque'>('Cash');
+  const [settlementMode, setSettlementMode] = useState<SettlementMode>('Cash');
+  const [settlementDate, setSettlementDate] = useState(today);
 
   useEffect(() => {
     const handleKey = (e: KeyboardEvent) => {
@@ -46,29 +51,42 @@ export function CustomerBillsOverlay({ customer, jobs, onClose }: CustomerBillsO
     [sorted]
   );
 
+  const recordSettlement = async (rows: JobOutstandingAmount[]): Promise<number> => {
+    const vouchers = buildBalanceSettlementVouchers(rows, {
+      customer,
+      date: settlementDate,
+      paymentMode: settlementMode,
+      existingVouchersOnDate: payments.filter(
+        (payment) => payment.date === settlementDate && payment.customerId === customer.id
+      ).length,
+    });
+
+    let settled = 0;
+    for (const voucher of vouchers) {
+      await addPayment(voucher);
+      settled += voucher.amount;
+    }
+
+    return settled;
+  };
+
   const settleJob = async (row: JobOutstandingAmount) => {
     const { job } = row;
-    const finalBill = getJobFinalBillValue(job);
-    const due = row.dueAmount;
-    if (due <= 0.009) return;
+    if (row.dueAmount <= 0.009 || settlingJobId !== null || isSettlingAll) return;
 
     setSettlingJobId(job.id);
     try {
-      await updateJob(job.id, {
-        paidAmount: finalBill,
-        paymentStatus: 'Paid',
-        paymentMode: settlementMode,
-      });
-      toast.success('Settled', `Settled ${formatCurrency(due)} via ${settlementMode} for ${job.workTypeName}`);
-    } catch {
-      toast.error('Error', 'Failed to settle this work');
+      const settled = await recordSettlement([row]);
+      toast.success('Settled', `Settled ${formatCurrency(settled)} via ${settlementMode} for ${job.workTypeName}`);
+    } catch (error) {
+      toast.error('Error', error instanceof Error ? error.message : 'Failed to settle this work');
     } finally {
       setSettlingJobId(null);
     }
   };
 
   const settleAll = async () => {
-    if (sorted.length === 0 || isSettlingAll) return;
+    if (sorted.length === 0 || isSettlingAll || settlingJobId !== null) return;
     const ok = window.confirm(
       `Settle all pending balance for ${customer.name}?\n\nTotal due: ${formatCurrency(totalDue)}`
     );
@@ -76,18 +94,10 @@ export function CustomerBillsOverlay({ customer, jobs, onClose }: CustomerBillsO
 
     setIsSettlingAll(true);
     try {
-      await Promise.all(
-        sorted.map((row) =>
-          updateJob(row.job.id, {
-            paidAmount: getJobFinalBillValue(row.job),
-            paymentStatus: 'Paid',
-            paymentMode: settlementMode,
-          })
-        )
-      );
-      toast.success('Settled', `All pending works settled via ${settlementMode} for ${customer.name}`);
-    } catch {
-      toast.error('Error', 'Failed to settle all balances');
+      const settled = await recordSettlement(sorted);
+      toast.success('Settled', `${formatCurrency(settled)} settled via ${settlementMode} for ${customer.name}`);
+    } catch (error) {
+      toast.error('Error', error instanceof Error ? error.message : 'Failed to settle all balances');
     } finally {
       setIsSettlingAll(false);
     }
@@ -114,7 +124,7 @@ export function CustomerBillsOverlay({ customer, jobs, onClose }: CustomerBillsO
                 <select
                   className="cbo-mode-select"
                   value={settlementMode}
-                  onChange={(e) => setSettlementMode(e.target.value as 'Cash' | 'UPI' | 'Bank' | 'Cheque')}
+                  onChange={(e) => setSettlementMode(e.target.value as SettlementMode)}
                   disabled={isSettlingAll || settlingJobId !== null}
                 >
                   <option value="Cash">Cash</option>
@@ -123,7 +133,23 @@ export function CustomerBillsOverlay({ customer, jobs, onClose }: CustomerBillsO
                   <option value="Cheque">Cheque</option>
                 </select>
               </label>
-              <button type="button" className="cbo-settle-all-btn" onClick={() => void settleAll()} disabled={isSettlingAll}>
+              <label className="cbo-mode-label">
+                Received on
+                <input
+                  type="date"
+                  className="cbo-mode-select"
+                  value={settlementDate}
+                  max={today}
+                  onChange={(e) => setSettlementDate(e.target.value || today)}
+                  disabled={isSettlingAll || settlingJobId !== null}
+                />
+              </label>
+              <button
+                type="button"
+                className="cbo-settle-all-btn"
+                onClick={() => void settleAll()}
+                disabled={isSettlingAll || settlingJobId !== null}
+              >
                 {isSettlingAll ? 'Settling...' : 'Settle All Balance'}
               </button>
             </div>
@@ -160,7 +186,7 @@ export function CustomerBillsOverlay({ customer, jobs, onClose }: CustomerBillsO
                           type="button"
                           className="cbo-settle-btn"
                           onClick={() => void settleJob(row)}
-                          disabled={settlingJobId === row.job.id || isSettlingAll}
+                          disabled={settlingJobId !== null || isSettlingAll}
                         >
                           {settlingJobId === row.job.id ? 'Settling...' : 'Settle'}
                         </button>

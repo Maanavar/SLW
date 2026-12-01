@@ -248,3 +248,127 @@ This field should be marked as **deprecated** in future refactoring and eventual
 **Tested by:** Financial analyst + Full stack developer
 **Verified:** All tests pass, type-safe, backward compatible
 **Ready for:** Production deployment
+
+---
+
+# Follow-up (2026-07-20): the migration above was only half done
+
+The claims in the sections above that "all screens now agree on balances" and that
+"no divergence is possible" were **not true when written**. Only three read paths were
+migrated (Invoice, Settlement, Dashboard overlay). Roughly ten others still read the raw
+`job.paidAmount` column, which the write-path change had just stopped populating.
+
+**Symptom.** A ₹3,600 voucher recorded for Palanisamy showed three different answers:
+Records ₹5,100 outstanding (voucher invisible), Dashboard ₹1,900, Record Payment modal
+₹5,100. The correct figure was ₹1,500.
+
+## What was wrong
+
+1. **Unmigrated read paths.** `RecordsScreen` never even read `payments` from the store.
+   Same for `getJobSummary`, `getJobCardPaymentSummary`, `HistoryScreen`,
+   `AgeingDrillDownModal`, `calculateDailyCashFlow`, `PeriodSummaryRow`, `JobForm`,
+   `UniversalSearch` and `calculateMonthlyBalances`.
+
+2. **`max()` de-duplication became wrong.** Balances reconciled the two sources with
+   `max(vouchers, job.paidAmount)`. That was correct only because the *old* write path
+   recorded every voucher twice. With the writeback removed, new vouchers and card
+   settlements are separate money, and `max()` silently discarded the smaller one —
+   it ate ₹400 of a genuine collection.
+
+3. **Two write paths corrupted the ledger.** The Dashboard "Settle" button wrote the
+   job's *full bill* into `job.paidAmount`, re-recording anything a voucher had already
+   covered. `JobCardEditOverlay` seeded its paid field from whatever jobs it was handed
+   and wrote that straight back.
+
+## What changed
+
+- Reconciliation is now **additive**: `paid = vouchers + card settlements`. Every
+  `max()` de-dup was removed (`buildAccountingCollectionTotals`,
+  `calculateVoucherAwareJobOutstanding`, `calculateCustomerBalance`,
+  `calculateMonthlyBalances`, `buildJobPaidResidualEvents`).
+- New `resolveJobPayments()` + `useResolvedJobs()` give every display screen one
+  derived view of paid/pending. See the rule in CLAUDE.md — resolved for display,
+  raw for anything that writes `paidAmount`.
+- `CustomerBillsOverlay` settling no longer writes `paidAmount` at all — it records
+  payment vouchers (`buildBalanceSettlementVouchers`, one per month cleared, scoped to
+  the dates of the works settled), so a dashboard settlement lands in payment history
+  and is dated when the cash was collected rather than when the work was done.
+- `JobCardEditOverlay` re-reads stored rows regardless of what it is passed, so no
+  caller can reintroduce the double-record.
+- One-time data migration `backend/scripts/reconcile-legacy-writeback.ts` reversed the
+  legacy writeback echoes (112 job rows). It is guarded by the
+  `legacyWritebackReconciled` key in `system_settings` — **it is not idempotent**.
+
+## Verification
+
+Replaying all 950 jobs / 17 payments / 82 customers through the shipped code: Records
+and Dashboard now return identical outstanding for **every** customer, no job is
+allocated more than it was billed, and total outstanding moved ₹111,400 → ₹111,000 —
+the single ₹400 Palanisamy correction, with all other customers unchanged.
+
+---
+
+# Follow-up (2026-08-04): the period-level half of the migration
+
+The 2026-07-20 round migrated **job-level** paid/pending onto `resolveJobPayments`. It did
+not touch **period-level** collections, so the codebase carried two incompatible answers to
+"how much came in this period" for another two weeks:
+
+| Basis | Used by |
+|---|---|
+| scope-aware, allocated to the work settled, capped at the bill | Dashboard balances, Invoice, Bills overlay |
+| physical payment date, uncapped, unallocated | Finance Reports — Payments, Customers, Ageing, Trends, Rankings |
+
+**Symptom.** May work ₹5,000 and June work ₹3,000, with a ₹5,000 voucher banked 15 Jun and
+scoped to May: Finance Reports showed June 167% collected with ₹0 outstanding, while the
+Dashboard correctly showed ₹3,000 owing.
+
+## What was wrong
+
+1. **Two collection engines.** `buildCollectionEvents` filed money by `payment.date` and
+   ignored scope entirely; `buildAllocatedCollectionTotals` filed it by the work settled.
+2. **Ageing ignored scope.** Receipts were consumed FIFO across a customer's whole ledger,
+   so a voucher recorded against August work retired a January bill — right total, wrong
+   age, and it contradicted the drill-down modal, which was already scope-aware. Opening
+   balances and advances were left out of ageing altogether.
+3. **Agent work was billed two ways.** `calculateCustomerBalanceAmounts` valued the bill at
+   `net + worker commission` (the agent commission alone) while capping collections at
+   `getJobFinalBillValue` — the two halves of one equation using different bills. A ₹10,000
+   agent job showed a ₹500 balance, and Party-Credit customers gated on `balance > 0` could
+   vanish from the invoice picker.
+4. **`calculateMonthlyBalances` dumped whole vouchers into one month**, and checked
+   `paymentForDate` before `paymentForFromDate`, so range-scoped vouchers landed entirely on
+   their end month. This drives follow-up reminders: the shop chased settled months.
+5. **Three balance functions disagreed on `advanceBalance`** — the Record Payment modal
+   showed a larger debt than the dashboard the user had just left. Notification balances
+   dropped `openingBalance` too, so brought-forward-only debtors were never chased.
+6. **Commission did not reconcile.** Worker outstanding was unclamped while the headline
+   above it clamped to zero; the Owner Report capped `paid` at `due`, understating cash
+   actually handed over; commission on untagged jobs vanished from the worker table.
+7. **Payment-mode strips guessed from `job.paymentMode`**, reporting UPI vouchers as Cash.
+
+## What changed
+
+- **`buildCollectionRecords` is now the single ledger.** Vouchers are applied one at a time
+  in date order rather than pooled per scope, so each record keeps the mode and both dates
+  of the voucher it came from. Every other figure derives from it.
+- Collections carry `creditDate` (work settled) and `receivedDate` (cash arrived).
+  `buildCollectionEvents` takes a `basis`, defaulting to `credit`; only the daily cash-flow
+  report uses `received`.
+- Ageing is per-job and scope-aware, includes opening balances in the oldest band, and nets
+  advances off oldest-first.
+- Balances bill with `getJobFinalBillValue` and are no longer floored at zero, so credits
+  are visible and carry forward.
+- `RevenueMetrics` gained `agentPayout` and `agentTds` so the owner's P&L foots:
+  `grossProfit = totalRevenue - commissionExpense - agentPayout - agentTds`.
+- `CommissionMetrics` gained `commissionUnassigned`; `commissionOutstanding` is signed.
+- Invoice deducts only the receipts settling the works it actually bills, fixing Balance Due
+  under an RMP handler filter.
+- `getPaymentStatusFromAmounts` has a half-paisa tolerance, so a card settled by several
+  vouchers no longer reads "Partially Paid" beside a pending amount of ₹0.00.
+
+## Verification
+
+`src/lib/crossPageConsistency.test.ts` — 22 cases that assert *pages agree with each other*,
+not that a function returns a number. That is the class of test whose absence let all of the
+above ship green: the previous 124 tests all passed throughout.

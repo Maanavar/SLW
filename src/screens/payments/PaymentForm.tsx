@@ -7,7 +7,8 @@ import { JobCardDetailsModal } from '@/components/job-card/JobCardDetailsModal';
 import { SearchableSelect } from '@/components/ui/SearchableSelect';
 import { formatCurrency } from '@/lib/currencyUtils';
 import { getReportRange, getJobsInRange, groupJobsByCard, getPaymentEventsInRange } from '@/lib/reportUtils';
-import { getLocalDateString } from '@/lib/dateUtils';
+import { getPaymentAccountingRange } from '@/lib/customerBalanceUtils';
+import { formatDate, getLocalDateString } from '@/lib/dateUtils';
 
 import type { Payment } from '@/types';
 import { RecordPaymentModal } from './RecordPaymentModal';
@@ -15,7 +16,7 @@ import { PaymentEditModal } from './PaymentEditModal';
 import { JobCardEditOverlay } from '@/components/job-card/JobCardEditOverlay';
 import './PaymentForm.css';
 
-type PeriodType = 'today' | 'week' | 'tenday' | 'month' | 'quarter' | 'halfyear' | 'all';
+type PeriodType = 'today' | 'week' | 'tenday' | 'month' | 'quarter' | 'halfyear' | 'range' | 'all';
 
 interface PaymentDisplay extends Payment {
   customerName: string;
@@ -33,6 +34,7 @@ const PERIOD_TABS: { mode: PeriodType; label: string }[] = [
   { mode: 'month',     label: 'Month' },
   { mode: 'quarter',   label: 'Quarter' },
   { mode: 'halfyear',  label: 'Half' },
+  { mode: 'range',     label: 'Range' },
   { mode: 'all',       label: 'All' },
 ];
 
@@ -42,6 +44,7 @@ function getOffsetRange(period: PeriodType, offset: number): { from?: string; to
 
   if (period === 'all') return { from: undefined, to: undefined, label: 'All Time' };
   if (period === 'tenday') { const r = getReportRange(period); return { from: r.from, to: r.to, label: '10-Day' }; }
+  if (period === 'range') return { from: undefined, to: undefined, label: 'Custom Range' };
 
   if (period === 'today') {
     const d = new Date(now); d.setDate(d.getDate() + offset);
@@ -100,6 +103,26 @@ function getPaymentDisplayId(row: PaymentDisplay): string {
   return String(row.id ?? '');
 }
 
+/**
+ * The work period a voucher was recorded against. An unscoped voucher is attributed to its
+ * own payment date, which silently lands the money in whichever month it was collected —
+ * so say so instead of leaving the cell blank.
+ */
+function formatPaymentPeriod(row: PaymentDisplay): string | null {
+  if (row.paymentForMonth) {
+    return new Date(`${row.paymentForMonth}-01T00:00:00`).toLocaleDateString('en-IN', {
+      month: 'short',
+      year: 'numeric',
+    });
+  }
+  if (row.paymentForDate && row.paymentForFromDate && row.paymentForDate !== row.paymentForFromDate) {
+    const { from, to } = getPaymentAccountingRange(row);
+    return `${formatDate(from)} – ${formatDate(to)}`;
+  }
+  const singleDate = row.paymentForDate || row.paymentForFromDate;
+  return singleDate ? formatDate(singleDate) : null;
+}
+
 function formatPaymentBreakdown(row: PaymentDisplay): string {
   if (row.paymentMode !== 'Mixed') return row.paymentMode;
   const parts: string[] = [];
@@ -115,8 +138,11 @@ export function PaymentForm() {
   const { data: customers = [] } = useCustomersQuery();
   const toast = useToast();
 
+  const today = getLocalDateString(new Date());
   const [reportPeriod, setReportPeriod] = useState<PeriodType>('today');
   const [periodOffset, setPeriodOffset] = useState(0);
+  const [customFrom, setCustomFrom] = useState(`${today.substring(0, 7)}-01`);
+  const [customTo, setCustomTo] = useState(today);
   const [selectedCustomerId, setSelectedCustomerId] = useState<number | null>(null);
   const [selectedCardKey, setSelectedCardKey] = useState<string | null>(null);
   const [editingCardKey, setEditingCardKey] = useState<string | null>(null);
@@ -125,13 +151,38 @@ export function PaymentForm() {
 
   // ── Period range ──────────────────────────────────────────────────────────
 
-  const { from: rangeFrom, to: rangeTo, label: periodLabel } = useMemo(
-    () => getOffsetRange(reportPeriod, periodOffset),
-    [reportPeriod, periodOffset]
-  );
+  const { from: rangeFrom, to: rangeTo, label: periodLabel } = useMemo(() => {
+    if (reportPeriod === 'range') {
+      return {
+        from: customFrom || undefined,
+        to: customTo || undefined,
+        label:
+          customFrom && customTo
+            ? `${formatDate(customFrom)} – ${formatDate(customTo)}`
+            : 'Custom Range',
+      };
+    }
+    return getOffsetRange(reportPeriod, periodOffset);
+  }, [reportPeriod, periodOffset, customFrom, customTo]);
   const reportRange = useMemo(() => ({ from: rangeFrom, to: rangeTo }), [rangeFrom, rangeTo]);
 
-  const canNavigate = reportPeriod !== 'all' && reportPeriod !== 'tenday';
+  // The two range inputs used to bound each other — From capped at To, To floored at From.
+  // Since they default to this month, every date outside it was disabled in the native
+  // picker: you could page through months but nothing was clickable. Only the real
+  // constraint (no future dates) is enforced now; ordering is repaired after the fact by
+  // dragging the other endpoint along, so either field can be set first.
+  const handleCustomFromChange = (value: string) => {
+    setCustomFrom(value);
+    if (value && customTo && value > customTo) setCustomTo(value);
+  };
+
+  const handleCustomToChange = (value: string) => {
+    setCustomTo(value);
+    if (value && customFrom && value < customFrom) setCustomFrom(value);
+  };
+
+  const canNavigate =
+    reportPeriod !== 'all' && reportPeriod !== 'tenday' && reportPeriod !== 'range';
 
   // ── Customer options ──────────────────────────────────────────────────────
 
@@ -186,6 +237,9 @@ export function PaymentForm() {
       paymentMode: event.paymentMode,
       breakdown: event.breakdown,
       notes: event.notes,
+      paymentForMonth: event.paymentForMonth,
+      paymentForDate: event.paymentForDate,
+      paymentForFromDate: event.paymentForFromDate,
       customerName: getCustomer(event.customerId)?.name || 'Unknown',
       source: event.source,
       jobCardId: event.jobCardId || '-',
@@ -334,6 +388,37 @@ export function PaymentForm() {
         )}
       </div>
 
+      {/* Custom range date pickers */}
+      {reportPeriod === 'range' && (
+        <div className="pay-range-inputs">
+          <div className="pay-range-field">
+            <label className="pay-range-label" htmlFor="pay-from">From</label>
+            <input
+              id="pay-from"
+              type="date"
+              className="pay-range-date"
+              value={customFrom}
+              onChange={e => handleCustomFromChange(e.target.value)}
+              max={today}
+            />
+          </div>
+          <svg className="pay-range-arrow" width="16" height="16" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+            <path d="M3 8h10M9 4l4 4-4 4" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" />
+          </svg>
+          <div className="pay-range-field">
+            <label className="pay-range-label" htmlFor="pay-to">To</label>
+            <input
+              id="pay-to"
+              type="date"
+              className="pay-range-date"
+              value={customTo}
+              onChange={e => handleCustomToChange(e.target.value)}
+              max={today}
+            />
+          </div>
+        </div>
+      )}
+
       {/* Row 3 – Stat tiles */}
       <div className="pay-stats">
         <div className="pay-stat">
@@ -373,6 +458,15 @@ export function PaymentForm() {
           { key: 'id', label: 'Payment ID', render: (_, row) => getPaymentDisplayId(row) },
           { key: 'customerName', label: 'Customer', sortable: true },
           { key: 'source', label: 'Source', sortable: true },
+          {
+            key: 'paymentForMonth',
+            label: 'For Period',
+            render: (_, row) => {
+              if (row.source !== 'Payment Voucher') return '-';
+              const period = formatPaymentPeriod(row);
+              return period ?? <span className="pay-period-none">No period</span>;
+            },
+          },
           {
             key: 'jobCardId',
             label: 'Job Card',

@@ -1,6 +1,8 @@
 import { useEffect, useMemo, useState } from 'react';
 import type { FormEvent } from 'react';
 import { useDataStore } from '@/stores/dataStore';
+import { useResolvedJobs } from '@/hooks/useResolvedJobs';
+import { useCardCollection } from '@/hooks/useCardCollection';
 import { useCustomersQuery } from '@/hooks/useCustomersQuery';
 import { useWorkTypesQuery } from '@/hooks/useWorkTypesQuery';
 import { useToast } from '@/hooks/useToast';
@@ -26,6 +28,7 @@ import {
   isWwCustomer as isWwCustomerLabel,
 } from '@/constants/customers';
 import type { CommissionWorker, Customer, Job } from '@/types';
+import { RMP_HANDLERS, type RmpHandler } from '@/constants/domain';
 import './JobForm.css';
 
 function generateJobCardId(jobDate: string, existingJobs: Job[]) {
@@ -109,7 +112,10 @@ function isPristineJobLine(line: JobLineState) {
 }
 
 export function JobForm() {
-  const { getCustomer, jobs, addJobsBulk, updateJob, deleteJob, getCommissionWorkersForCustomer, updateCustomer, addCustomer, addWorkType } = useDataStore();
+  const { getCustomer, jobs: rawJobs, addJobsBulk, updateJob, deleteJob, getCommissionWorkersForCustomer, addCustomer, addWorkType } = useDataStore();
+  const jobs = useResolvedJobs();
+  const { getCardExcess, planCardCollection, syncCardExcess, removeCardExcess } =
+    useCardCollection();
   const { data: allCustomers = [] } = useCustomersQuery();
   const { data: workTypes = [] } = useWorkTypesQuery();
   const toast = useToast();
@@ -136,7 +142,7 @@ export function JobForm() {
   const [vehicleNo, setVehicleNo] = useState('');
   const [dcDate, setDcDate] = useState('');
   const [dcApproval, setDcApproval] = useState(false);
-  const [rmpHandler, setRmpHandler] = useState<'Bhai' | 'Raja' | null>(null);
+  const [rmpHandler, setRmpHandler] = useState<RmpHandler | null>(null);
   const [jobFlowType, setJobFlowType] = useState<'slw_work' | 'agent_work'>('slw_work');
   const [externalDc, setExternalDc] = useState(false);
   const [agentName, setAgentName] = useState('');
@@ -247,22 +253,31 @@ export function JobForm() {
   const agentTds = useAgentCommission ? (parseFloat(agentTdsAmount) || 0) : 0;
   const agentNetPayable = useAgentCommission ? Math.max(0, totalAmount - agentCommission - agentTds) : 0;
   const enteredPaidAmount = paymentIntent === 'now' ? parseFloat(paidAmount) || 0 : 0;
-  const enteredPaidForCard = Math.min(enteredPaidAmount, totalAmount + totalCommission);
-  const enteredPending = Math.max(0, totalAmount + totalCommission - enteredPaidForCard);
-  const enteredAdvance = Math.max(0, enteredPaidAmount - (totalAmount + totalCommission));
+  const nextCardId = useMemo(() => generateJobCardId(jobDate, jobs), [jobDate, jobs]);
+  const editingCardId = useMemo(
+    () => rawJobs.find((job) => editingJobIds.includes(job.id))?.jobCardId || '',
+    [rawJobs, editingJobIds]
+  );
+  const collectionPlan = planCardCollection({
+    customer: selectedCustomer,
+    cardId: isEditMode ? editingCardId : nextCardId,
+    cardFinalBill: totalAmount + totalCommission,
+    collected: enteredPaidAmount,
+    cardJobIds: isEditMode ? editingJobIds : undefined,
+  });
   const summary = {
     totalAmount,
     totalCommission,
     netValue: totalAmount,
     finalValue: totalAmount + totalCommission,
-    paidValue: enteredPaidForCard,
-    pendingValue: enteredPending,
-    advanceValue: enteredAdvance,
+    paidValue: collectionPlan.paidOnCard,
+    pendingValue: Math.max(0, totalAmount + totalCommission - collectionPlan.paidOnCard),
+    earlierDuesValue: collectionPlan.appliedToEarlierDues,
+    advanceValue: collectionPlan.extraCredit,
     agentCommission,
     agentTds,
     agentNetPayable,
   };
-  const nextCardId = useMemo(() => generateJobCardId(jobDate, jobs), [jobDate, jobs]);
 
   useEffect(() => {
     if (!useWorkerCommission) {
@@ -600,6 +615,30 @@ export function JobForm() {
           ? allocateAcrossLines(lineFinalBills, enteredPaidAmount)
           : linesForSubmit.map(() => 0);
 
+      const cardFinalBill = lineFinalBills.reduce((sum, bill) => sum + bill, 0);
+
+      // Cash beyond this card's own bill clears the customer's older cards. It cannot
+      // sit on job.paidAmount (that column is capped at each line's bill), so it goes
+      // out as a voucher keyed to this card.
+      const settleExcess = async (cardId: string, collected: number) => {
+        const excess = await syncCardExcess({
+          customer: selectedCustomer,
+          cardId,
+          cardFinalBill,
+          collected,
+          date: jobDate,
+          paymentMode,
+          cardJobIds: isEditMode ? editingJobIds : undefined,
+        });
+
+        if (excess > 0) {
+          toast.info(
+            'Applied to earlier dues',
+            `${formatCurrency(excess)} over this card was settled against ${selectedCustomer.name}'s older balance`
+          );
+        }
+      };
+
       if (isEditMode && editingJobIds.length > 0) {
         // EDIT MODE: sync lines (update existing, create added lines, delete removed lines)
         const existingJobs = editingJobIds
@@ -618,7 +657,6 @@ export function JobForm() {
             useWorkerCommission && cardCommissionWorker ? cardCommissionWorker.id : undefined,
           commissionWorkerName:
             useWorkerCommission && cardCommissionWorker ? cardCommissionWorker.name : undefined,
-          netAmount: parseFloat(line.amount),
           paymentStatus:
             paymentIntent === 'now' && enteredPaidAmount > 0
               ? getPaymentStatusFromAmounts(paidAllocations[index] || 0, lineFinalBills[index] || 0)
@@ -673,30 +711,8 @@ export function JobForm() {
           await Promise.all(removedJobs.map((job) => deleteJob(job.id)));
         }
 
-        // Create advance if payment > finalBill (edit mode)
-        if (selectedCustomer && paymentIntent === 'now' && enteredPaidAmount > 0) {
-          const enteredPaidAmount = parseFloat(paidAmount) || 0;
-          const overpayment = Math.max(0, enteredPaidAmount - summary.finalValue);
-          if (overpayment > 0) {
-            const currentAdvance = Number(selectedCustomer.advanceBalance) || 0;
-            await updateCustomer(selectedCustomer.id, {
-              advanceBalance: currentAdvance + overpayment,
-            });
-            toast.info('Advance Created', `₹${overpayment.toFixed(2)} saved as advance for ${selectedCustomer.name}`);
-          }
-        }
-
-        // Deduct advance if it was applied during edit
-        if (selectedCustomer && paymentIntent === 'now' && enteredPaidAmount > 0) {
-          const enteredPaidAmount = parseFloat(paidAmount) || 0;
-          const currentAdvance = Number(selectedCustomer.advanceBalance) || 0;
-          const advanceUsed = Math.min(enteredPaidAmount, currentAdvance);
-          if (advanceUsed > 0 && advanceUsed < currentAdvance) {
-            // Only deduct if not creating advance
-            await updateCustomer(selectedCustomer.id, {
-              advanceBalance: Math.max(0, currentAdvance - advanceUsed),
-            });
-          }
+        if (baseCardId) {
+          await settleExcess(baseCardId, enteredPaidAmount);
         }
 
         toast.success('Success', 'JobCard updated successfully');
@@ -717,7 +733,6 @@ export function JobForm() {
             useWorkerCommission && cardCommissionWorker ? cardCommissionWorker.id : undefined,
           commissionWorkerName:
             useWorkerCommission && cardCommissionWorker ? cardCommissionWorker.name : undefined,
-          netAmount: parseFloat(line.amount),
           date: jobDate,
           paymentStatus:
             paymentIntent === 'now' && enteredPaidAmount > 0
@@ -750,30 +765,7 @@ export function JobForm() {
         await addJobsBulk(newJobs);
         toast.success('Success', `JobCard ${jobCardId} created with ${newJobs.length} line(s)`);
 
-        // Create advance if payment > finalBill
-        if (selectedCustomer && paymentIntent === 'now' && enteredPaidAmount > 0) {
-          const enteredPaidAmount = parseFloat(paidAmount) || 0;
-          const overpayment = Math.max(0, enteredPaidAmount - summary.finalValue);
-          if (overpayment > 0) {
-            const currentAdvance = Number(selectedCustomer.advanceBalance) || 0;
-            await updateCustomer(selectedCustomer.id, {
-              advanceBalance: currentAdvance + overpayment,
-            });
-            toast.info('Advance Created', `₹${overpayment.toFixed(2)} saved as advance for ${selectedCustomer.name}`);
-          }
-        }
-      }
-
-      // Deduct advance if it was applied during creation (edit mode)
-      if (selectedCustomer && paymentIntent === 'now' && enteredPaidAmount > 0) {
-        const enteredPaidAmount = parseFloat(paidAmount) || 0;
-        const currentAdvance = Number(selectedCustomer.advanceBalance) || 0;
-        const advanceUsed = Math.min(enteredPaidAmount, currentAdvance);
-        if (advanceUsed > 0) {
-          await updateCustomer(selectedCustomer.id, {
-            advanceBalance: Math.max(0, currentAdvance - advanceUsed),
-          });
-        }
+        await settleExcess(jobCardId, enteredPaidAmount);
       }
 
       // Reset form (keep current date per design spec)
@@ -883,15 +875,29 @@ export function JobForm() {
     }
 
     if (cardToEdit.primary.rmpHandler) {
-      setRmpHandler(cardToEdit.primary.rmpHandler as 'Bhai' | 'Raja');
+      setRmpHandler(cardToEdit.primary.rmpHandler as RmpHandler);
     } else {
       setRmpHandler(null);
     }
 
-    if (cardToEdit.primary.paymentStatus === 'Paid' && cardToEdit.primary.paidAmount) {
+    // Seed from the stored column, never the resolved view: this value is written
+    // straight back on save, so seeding it with a voucher-derived amount would
+    // re-create the duplicate ledger that the voucher migration removed.
+    const storedPrimary =
+      rawJobs.find((job) => job.id === cardToEdit.primary.id) || cardToEdit.primary;
+    const storedCardPaid = cardToEdit.jobs.reduce(
+      (sum, job) => sum + Number(rawJobs.find((raw) => raw.id === job.id)?.paidAmount ?? 0),
+      0
+    );
+    // The card's excess voucher is part of what was collected on this card. Leaving it
+    // out would make an untouched re-save look like the customer took that money back.
+    const collectedOnCard =
+      storedCardPaid + getCardExcess(storedPrimary.customerId, storedPrimary.jobCardId || '');
+
+    if (collectedOnCard > 0) {
       setPaymentIntent('now');
-      setPaidAmount(String(cardToEdit.primary.paidAmount));
-      setPaymentMode(cardToEdit.primary.paymentMode || 'Cash');
+      setPaidAmount(String(collectedOnCard));
+      setPaymentMode(storedPrimary.paymentMode || 'Cash');
     } else {
       setPaymentIntent('later');
       setPaidAmount('');
@@ -918,6 +924,10 @@ export function JobForm() {
 
     try {
       await Promise.all(cardToDelete.jobs.map((job) => deleteJob(job.id)));
+      await removeCardExcess(
+        cardToDelete.primary.customerId,
+        cardToDelete.primary.jobCardId || ''
+      );
       toast.success('Success', `JobCard ${cardId} deleted`);
       setSelectedCardKey(null);
     } catch (error) {
@@ -1104,7 +1114,6 @@ export function JobForm() {
         commissionAmount: 0,
         commissionWorkerId: palanisamyWorker.id,
         commissionWorkerName: palanisamyWorker.name,
-        netAmount: lineAmount,
         date: jobDate,
         paymentStatus: 'Pending',
         paymentMode: undefined,
@@ -1332,7 +1341,7 @@ export function JobForm() {
               <div className="form-group">
                 <label className="form-label">RMP Handler</label>
                 <div className="seg-control rmp-seg">
-                  {(['Bhai', 'Raja'] as const).map((handler) => (
+                  {RMP_HANDLERS.map((handler) => (
                     <button
                       key={handler}
                       type="button"
@@ -1371,10 +1380,9 @@ export function JobForm() {
                         {externalDc ? (
                           <option value="Leaf Bhai">Leaf Bhai</option>
                         ) : (
-                          <>
-                            <option value="Bhai">Bhai</option>
-                            <option value="Raja">Raja</option>
-                          </>
+                          RMP_HANDLERS.map((handler) => (
+                            <option key={handler} value={handler}>{handler}</option>
+                          ))
                         )}
                       </select>
                     ) : isRamaniCarsCustomer(selectedCustomer) ? (
@@ -1565,15 +1573,14 @@ export function JobForm() {
                       <button
                         type="button"
                         className="fill-chip"
-                        onClick={() => {
-                          const customerJobs = jobs.filter((j) => j.customerId === selectedCustomer?.id);
-                          const backlog = customerJobs.reduce((sum, job) => {
-                            const due = (Number(job.amount) || 0) + (Number(job.commissionAmount) || 0);
-                            return sum + Math.max(0, due - (job.paidAmount || 0));
-                          }, 0);
-                          const advance = selectedCustomer?.advanceBalance || 0;
-                          setPaidAmount(String(Math.max(0, backlog + summary.finalValue - advance)));
-                        }}
+                        title={
+                          collectionPlan.earlierDues > 0
+                            ? `This card ${formatCurrency(summary.finalValue)} + earlier dues ${formatCurrency(collectionPlan.earlierDues)}`
+                            : 'This card in full'
+                        }
+                        onClick={() =>
+                          setPaidAmount(String(collectionPlan.earlierDues + summary.finalValue))
+                        }
                       >
                         Fill
                       </button>
@@ -1673,9 +1680,25 @@ export function JobForm() {
                 <span className="summary-row-label">Pending</span>
                 <span className="summary-row-val mono is-red">{formatCurrency(summary.pendingValue)}</span>
               </div>
+              {collectionPlan.earlierDues > 0 && (
+                <div className="summary-row">
+                  <span className="summary-row-label">Earlier dues</span>
+                  <span className="summary-row-val mono is-red">
+                    {formatCurrency(collectionPlan.earlierDues)}
+                  </span>
+                </div>
+              )}
+              {summary.earlierDuesValue > 0 && (
+                <div className="summary-row">
+                  <span className="summary-row-label">Settles earlier dues</span>
+                  <span className="summary-row-val mono is-green">
+                    {formatCurrency(summary.earlierDuesValue)}
+                  </span>
+                </div>
+              )}
               {summary.advanceValue > 0 && (
                 <div className="summary-row">
-                  <span className="summary-row-label">Advance</span>
+                  <span className="summary-row-label">Extra credit</span>
                   <span className="summary-row-val mono is-amber">{formatCurrency(summary.advanceValue)}</span>
                 </div>
               )}

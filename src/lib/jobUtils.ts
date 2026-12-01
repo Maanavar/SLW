@@ -126,6 +126,9 @@ export function getJobPaidAmount(job: Job): number {
 /**
  * Derive payment status from paid and due values
  */
+/** Half a paisa. Below this a residue is float drift, not money the customer still owes. */
+const SETTLEMENT_EPSILON = 0.005;
+
 export function getPaymentStatusFromAmounts(paid: number, due: number): PaymentStatus {
   const normalizedPaid = Number(paid) || 0;
   const normalizedDue = Number(due) || 0;
@@ -134,7 +137,9 @@ export function getPaymentStatusFromAmounts(paid: number, due: number): PaymentS
     return 'Pending';
   }
 
-  if (normalizedPaid >= normalizedDue) {
+  // Tolerance, not `>=`: a card settled by several vouchers can land on 499.99999 against a
+  // 500 bill and would otherwise read "Partially Paid" beside a pending amount of ₹0.00.
+  if (normalizedPaid >= normalizedDue - SETTLEMENT_EPSILON) {
     return 'Paid';
   }
 
@@ -172,31 +177,46 @@ export function getJobDcStatus(job: Job, customer?: Customer): string {
 }
 
 /**
- * Calculate customer balance.
- * Balance = openingBalance + Total Final Bill - Total Paid
+ * All-time customer balance.
+ * Balance = openingBalance + Total Final Bill - Total Paid - unapplied advance
  *
- * Payment source selection:
- * - Vouchers and job-card paid amounts can represent the same collection.
- * - Use the higher paid total instead of summing both sources, avoiding double-counting
- *   while keeping balances aligned with the job-card unpaid list.
+ * Vouchers and card-level settlements are separate records of separate money,
+ * so they add. See buildCollectionRecords for why this is not max().
+ *
+ * Payment scope is irrelevant here because nothing is sliced by period — every bill and
+ * every receipt is in view. For a balance *as at* a date, use
+ * `calculateCustomerBalanceAmounts`, which allocates receipts to the work they settle.
+ *
+ * `advanceBalance` must be passed: omitting it showed the Record Payment modal a larger
+ * debt than the dashboard the user had just come from.
  */
 export function calculateCustomerBalance(
   jobs: Job[],
   payments: Array<{ customerId: number; amount: number; notes?: string }>,
   customerId: number,
-  openingBalance = 0
+  openingBalance = 0,
+  advanceBalance = 0
 ): number {
   const customerJobs = jobs.filter((j) => j.customerId === customerId);
   const customerPayments = payments.filter((p) => p.customerId === customerId);
 
   const totalDue = customerJobs.reduce((sum, j) => sum + getJobFinalBillValue(j), 0);
   const totalPaidFromPayments = customerPayments.reduce((sum, p) => sum + (Number(p.amount) || 0), 0);
-  const totalPaidFromJobs = customerJobs.reduce((sum, job) => sum + getJobPaidAmount(job), 0);
+  // Capped per line: a card can only ever settle its own bill, and anything above that was
+  // recorded as a separate voucher, so counting the raw column would take the excess twice.
+  const totalPaidFromJobs = customerJobs.reduce(
+    (sum, job) => sum + Math.min(getJobFinalBillValue(job), getJobPaidAmount(job)),
+    0
+  );
 
-  // Vouchers and job cards can both represent the same collection. For balance,
-  // use the stronger source instead of summing them and double-counting.
-  const totalPaid = Math.max(totalPaidFromPayments, totalPaidFromJobs);
-  return Math.max(0, (openingBalance || 0) + totalDue - totalPaid);
+  return Math.max(
+    0,
+    (openingBalance || 0) +
+      totalDue -
+      totalPaidFromPayments -
+      totalPaidFromJobs -
+      (advanceBalance || 0)
+  );
 }
 
 /**
@@ -240,8 +260,13 @@ export function getJobSummary(jobs: Job[]): JobSummary {
   const billed = jobs.reduce((sum, job) => sum + getJobFinalBillValue(job), 0);
   const commission = jobs.reduce((sum, job) => sum + getJobWorkerCommissionExpense(job), 0);
   const net = jobs.reduce((sum, job) => sum + getJobNetValue(job), 0);
-  const received = jobs.reduce((sum, job) => sum + getJobPaidAmount(job), 0);
-  const pending = billed - received;
+  // Capped per line and floored, matching getJobCardPaymentSummary — otherwise an overpaid
+  // card made this list total disagree in sign with the card totals it is summarising.
+  const received = jobs.reduce(
+    (sum, job) => sum + Math.min(getJobFinalBillValue(job), getJobPaidAmount(job)),
+    0
+  );
+  const pending = Math.max(0, billed - received);
   const jobCards = groupJobsByCard(jobs).length;
 
   return {

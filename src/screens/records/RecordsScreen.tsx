@@ -2,17 +2,20 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import { useVirtualizer } from '@tanstack/react-virtual';
 import { useNavigate, useSearchParams } from 'react-router-dom';
 import { useDataStore } from '@/stores/dataStore';
+import { useResolvedJobs } from '@/hooks/useResolvedJobs';
+import { useCardCollection } from '@/hooks/useCardCollection';
 import { useCustomersQuery } from '@/hooks/useCustomersQuery';
 import { useToast } from '@/hooks/useToast';
 import { JobCardDetailsModal } from '@/components/job-card/JobCardDetailsModal';
 import { JobCardEditOverlay } from '@/components/job-card/JobCardEditOverlay';
 import { formatCurrency } from '@/lib/currencyUtils';
 import { getJobsInRange, groupJobsByCard } from '@/lib/reportUtils';
+import { buildCollectionRecords } from '@/lib/customerBalanceUtils';
+import { splitCollectionsByMode } from '@/lib/financeUtils';
 import {
   getJobAgentCommissionIncome,
   getJobCardPaymentSummary,
   getJobFinalBillValue,
-  getJobPaidAmount,
   getJobWorkerCommissionExpense,
   isAgentWorkJob,
 } from '@/lib/jobUtils';
@@ -25,6 +28,7 @@ import {
   isRmpCustomer as isRmpCustomerLabel,
   isWwCustomer as isWwCustomerLabel,
 } from '@/constants/customers';
+import { RMP_HANDLERS, type RmpHandler } from '@/constants/domain';
 import './RecordsScreen.css';
 
 // -- Types -------------------------------------------------------------------
@@ -139,7 +143,8 @@ type ExportColumnKey =
   | 'paid'
   | 'dcNo'
   | 'dcDate'
-  | 'vehicleNo';
+  | 'vehicleNo'
+  | 'handler';
 
 interface ExportColumn {
   key: ExportColumnKey;
@@ -163,6 +168,7 @@ const EXPORT_COLUMN_LABELS: Record<ExportColumnKey, string> = {
   dcNo: 'DC No',
   dcDate: 'DC Date',
   vehicleNo: 'Vehicle No',
+  handler: 'Handler',
 };
 
 interface ExportSummaryFields {
@@ -181,6 +187,7 @@ const DEFAULT_EXPORT_COLUMNS: ExportColumn[] = [
   { key: 'dcNo', enabled: true },
   { key: 'dcDate', enabled: true },
   { key: 'vehicleNo', enabled: true },
+  { key: 'handler', enabled: false },
   { key: 'cardId', enabled: true },
   { key: 'customer', enabled: true },
   { key: 'workType', enabled: true },
@@ -200,6 +207,7 @@ const RMP_DEFAULT_EXPORT_COLUMNS: ExportColumn[] = [
   { key: 'dcNo', enabled: true },
   { key: 'dcDate', enabled: false },
   { key: 'vehicleNo', enabled: true },
+  { key: 'handler', enabled: true },
   { key: 'cardId', enabled: false },
   { key: 'customer', enabled: false },
   { key: 'workType', enabled: false },
@@ -398,6 +406,9 @@ function getCardStatusClass(status: RecordRow['paymentStatus']): string {
   return 'records-card--pending';
 }
 
+/** Below this many rows the table renders in full — cheap enough, and Ctrl+F finds everything. */
+const VIRTUALIZE_ROW_THRESHOLD = 150;
+
 const RECORDS_EXPORT_WIDTH = 1100;
 const EXPORT_CANVAS_MAX_SIDE = 16384;
 const EXPORT_CANVAS_MAX_AREA = 16_000_000;
@@ -419,8 +430,13 @@ function getSafeExportPixelRatio(width: number, height: number): number {
 
 export function RecordsScreen() {
   const navigate = useNavigate();
-  const { jobs, getCustomer, deleteJob, ensureRangeLoaded } = useDataStore();
+  const { getCustomer, deleteJob, ensureRangeLoaded } = useDataStore();
+  const jobs = useResolvedJobs();
+  // Raw rows for the collection ledger — it reconciles cards against vouchers itself.
+  const rawJobs = useDataStore((state) => state.jobs);
+  const payments = useDataStore((state) => state.payments);
   const { data: customers = [] } = useCustomersQuery();
+  const { removeCardExcess } = useCardCollection();
   const toast = useToast();
   const today = getLocalDateString(new Date());
 
@@ -450,8 +466,9 @@ export function RecordsScreen() {
     searchParams.get('status') === 'unpaid' ? 'unpaid' : 'all'
   );
   const [dcSearch, setDcSearch] = useState('');
-  const [rmpHandlerFilter, setRmpHandlerFilter] = useState<'Bhai' | 'Raja' | null>(null);
+  const [rmpHandlerFilter, setRmpHandlerFilter] = useState<RmpHandler | null>(null);
   const [viewMode, setViewMode] = useState<ViewMode>('table');
+  const [showAllRows, setShowAllRows] = useState(false);
   const [tableSort, setTableSort] = useState<{
     key: RecordTableSortKey;
     order: 'asc' | 'desc';
@@ -563,6 +580,7 @@ export function RecordsScreen() {
   }, [customerOptions, selectedCustomerId]);
 
   const [jobFlowFilter, setJobFlowFilter] = useState<'all' | 'slw_work' | 'agent_work'>('all');
+  const [agentWorkNameFilter, setAgentWorkNameFilter] = useState<string | null>(null);
 
   const isRmpSelected = useMemo(() => {
     if (!selectedCustomerId) return false;
@@ -620,6 +638,9 @@ export function RecordsScreen() {
     if (showFlowFilter && jobFlowFilter !== 'all') {
       filtered = filtered.filter((j) => (j.jobFlowType || 'slw_work') === jobFlowFilter);
     }
+    if (showFlowFilter && jobFlowFilter === 'agent_work' && agentWorkNameFilter) {
+      filtered = filtered.filter((j) => (j.workTypeName || '').trim() === agentWorkNameFilter);
+    }
     return filtered;
   }, [
     jobsInRange,
@@ -628,7 +649,35 @@ export function RecordsScreen() {
     rmpHandlerFilter,
     showFlowFilter,
     jobFlowFilter,
+    agentWorkNameFilter,
   ]);
+
+  const agentWorkNameOptions = useMemo(() => {
+    if (!showFlowFilter || jobFlowFilter !== 'agent_work') return [];
+    let scoped = selectedCustomerId
+      ? jobsInRange.filter((j) => j.customerId === selectedCustomerId)
+      : jobsInRange;
+    if (isRmpSelected && rmpHandlerFilter) {
+      scoped = scoped.filter((j) => j.rmpHandler === rmpHandlerFilter);
+    }
+    scoped = scoped.filter((j) => (j.jobFlowType || 'slw_work') === 'agent_work');
+    return [...new Set(scoped.map((j) => (j.workTypeName || '').trim()).filter(Boolean))].sort(
+      (a, b) => a.localeCompare(b)
+    );
+  }, [
+    jobsInRange,
+    selectedCustomerId,
+    isRmpSelected,
+    rmpHandlerFilter,
+    showFlowFilter,
+    jobFlowFilter,
+  ]);
+
+  useEffect(() => {
+    if (agentWorkNameFilter && !agentWorkNameOptions.includes(agentWorkNameFilter)) {
+      setAgentWorkNameFilter(null);
+    }
+  }, [agentWorkNameOptions, agentWorkNameFilter]);
 
   const groupedJobs = useMemo(
     () =>
@@ -696,14 +745,20 @@ export function RecordsScreen() {
     const totalPending = rows.reduce((s, r) => s + r.pending, 0);
     const totalCommission = rows.reduce((s, r) => s + r.commission, 0);
     const totalAgentWorkRevenue = groupedJobs.reduce((sum, group) => {
-      return sum + group.jobs.reduce((jobSum, job) => {
-        return isAgentWorkJob(job) ? jobSum + getJobFinalBillValue(job) : jobSum;
-      }, 0);
+      return (
+        sum +
+        group.jobs.reduce((jobSum, job) => {
+          return isAgentWorkJob(job) ? jobSum + getJobFinalBillValue(job) : jobSum;
+        }, 0)
+      );
     }, 0);
     const totalAgentCommissionReceived = groupedJobs.reduce((sum, group) => {
-      return sum + group.jobs.reduce((jobSum, job) => {
-        return jobSum + getJobAgentCommissionIncome(job);
-      }, 0);
+      return (
+        sum +
+        group.jobs.reduce((jobSum, job) => {
+          return jobSum + getJobAgentCommissionIncome(job);
+        }, 0)
+      );
     }, 0);
     const grossProfit =
       totalBill - totalCommission - totalAgentWorkRevenue + totalAgentCommissionReceived;
@@ -774,6 +829,11 @@ export function RecordsScreen() {
         (job) => (job.jobFlowType || 'slw_work') === jobFlowFilter
       );
     }
+    if (showFlowFilter && jobFlowFilter === 'agent_work' && agentWorkNameFilter) {
+      prevFilteredJobs = prevFilteredJobs.filter(
+        (job) => (job.workTypeName || '').trim() === agentWorkNameFilter
+      );
+    }
 
     const prevGroups = groupJobsByCard(prevFilteredJobs).filter((group) => {
       if (paymentFilter === 'all') return true;
@@ -820,19 +880,22 @@ export function RecordsScreen() {
     rmpHandlerFilter,
     showFlowFilter,
     jobFlowFilter,
+    agentWorkNameFilter,
     paymentFilter,
   ]);
 
   const sortedTableRows = useMemo(() => {
     if (!tableSort) return rows;
     const collator = new Intl.Collator('en-IN', { sensitivity: 'base' });
+    const numericCollator = new Intl.Collator('en-IN', { sensitivity: 'base', numeric: true });
     const direction = tableSort.order === 'asc' ? 1 : -1;
     return [...rows].sort((a, b) => {
       if (tableSort.key === 'date') return a.date.localeCompare(b.date) * direction;
       if (tableSort.key === 'card') return a.jobCardId.localeCompare(b.jobCardId) * direction;
       if (tableSort.key === 'billNo')
-        return (a.billNo || '').localeCompare(b.billNo || '') * direction;
-      if (tableSort.key === 'dcNo') return (a.dcNo || '').localeCompare(b.dcNo || '') * direction;
+        return numericCollator.compare(a.billNo || '', b.billNo || '') * direction;
+      if (tableSort.key === 'dcNo')
+        return numericCollator.compare(a.dcNo || '', b.dcNo || '') * direction;
       if (tableSort.key === 'customer')
         return collator.compare(a.customerName, b.customerName) * direction;
       if (tableSort.key === 'customerType')
@@ -848,12 +911,118 @@ export function RecordsScreen() {
   }, [rows, tableSort]);
 
   const tableContainerRef = useRef<HTMLDivElement>(null);
+  // Virtualising keeps off-screen rows out of the DOM, which also keeps them out of
+  // the browser's find-in-page. Small result sets render whole so Ctrl+F just works;
+  // large ones stay windowed but can be expanded with the toggle above the table.
+  const isVirtualized = !showAllRows && sortedTableRows.length > VIRTUALIZE_ROW_THRESHOLD;
   const rowVirtualizer = useVirtualizer({
-    count: sortedTableRows.length,
+    count: isVirtualized ? sortedTableRows.length : 0,
     getScrollElement: () => tableContainerRef.current,
     estimateSize: () => 44,
-    overscan: 8,
+    // Rows are two lines tall whenever a customer short code or line description is
+    // present. Estimating a single height made the spacer rows disagree with reality
+    // and the list jittered on every scroll tick.
+    measureElement: (el) => el.getBoundingClientRect().height,
+    overscan: 12,
   });
+
+  const renderTableRow = (row: RecordRow, virtualIndex?: number) => {
+    const cust = getCustomer(groupedJobs.find((g) => g.key === row.id)?.primary.customerId ?? 0);
+    const extra = row.lineCount - 1;
+    const firstWork = row.workSummary.split(', ')[0] || '';
+    const linesDesc = extra > 0 ? `${firstWork} +${extra}` : firstWork;
+    return (
+      <tr
+        key={row.id}
+        {...(virtualIndex === undefined
+          ? {}
+          : { 'data-index': virtualIndex, ref: rowVirtualizer.measureElement })}
+        className="rec-row"
+        onClick={() => setSelectedCardKey(row.id)}
+        tabIndex={0}
+        onKeyDown={(e) => {
+          if (e.key === 'Enter' || e.key === ' ') {
+            e.preventDefault();
+            setSelectedCardKey(row.id);
+          }
+        }}
+      >
+        <td>
+          <span className="rec-date-cell">{formatExportDate(row.date)}</span>
+        </td>
+        <td>
+          <span className="rec-card-id">{row.jobCardId}</span>
+        </td>
+        {showBillNoColumn && (
+          <td>
+            <span className="mono">{row.billNo || '-'}</span>
+          </td>
+        )}
+        {showDcNoColumn && (
+          <td>
+            <span className="mono">{row.dcNo || '-'}</span>
+          </td>
+        )}
+        <td>
+          <div className="rec-cust-name">{row.customerName}</div>
+          {cust?.shortCode && <div className="rec-cust-code">{cust.shortCode}</div>}
+        </td>
+        <td>{row.customerType || '-'}</td>
+        <td>
+          <div className="rec-lines-count">
+            {row.lineCount} {row.lineCount === 1 ? 'line' : 'lines'}
+          </div>
+          {linesDesc && <div className="rec-lines-desc">{linesDesc}</div>}
+        </td>
+        <td className="numeric">{formatCurrency(row.finalBill)}</td>
+        <td className="numeric">
+          {row.commission > 0 ? (
+            formatCurrency(row.commission)
+          ) : (
+            <span className="rec-zero">-</span>
+          )}
+        </td>
+        <td className="numeric">{formatCurrency(row.ourNet)}</td>
+        <td
+          className={`numeric ${row.paymentStatus === 'Paid' ? 'rec-paid' : row.paymentStatus === 'Partially Paid' ? 'rec-partial' : 'rec-zero'}`}
+        >
+          {formatCurrency(row.paid)}
+        </td>
+        <td className={`numeric ${row.pending > 0 ? 'rec-pending-val' : 'rec-zero'}`}>
+          {row.pending > 0 ? formatCurrency(row.pending) : '-'}
+        </td>
+        <td>
+          <StatusBadge status={row.paymentStatus} />
+        </td>
+        <td>
+          <div className="rec-row-actions">
+            <button
+              type="button"
+              className="rec-act-btn"
+              onClick={(e) => {
+                e.stopPropagation();
+                setSelectedCardKey(row.id);
+              }}
+              title="View"
+            >
+              <svg
+                width="13"
+                height="13"
+                viewBox="0 0 24 24"
+                fill="none"
+                stroke="currentColor"
+                strokeWidth="1.7"
+                aria-hidden="true"
+              >
+                <path d="M11 4H4a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-7" />
+                <path d="M18.5 2.5a2.121 2.121 0 0 1 3 3L12 15l-4 1 1-4 9.5-9.5z" />
+              </svg>
+            </button>
+          </div>
+        </td>
+      </tr>
+    );
+  };
 
   const toggleTableSort = (key: RecordTableSortKey) => {
     setTableSort((prev) =>
@@ -877,20 +1046,19 @@ export function RecordsScreen() {
     return tableSort.order === 'asc' ? '\u2191' : '\u2193';
   };
 
+  // Split by how the money actually arrived, over exactly the cards on screen.
+  // Reading job.paymentMode reported voucher money under the card's own mode, and dropped
+  // it entirely when that column was empty — so the strip never summed to Received.
   const receivedBreakdown = useMemo<PaymentBreakdown>(() => {
-    const bd: PaymentBreakdown = { cash: 0, upi: 0, bank: 0, cheque: 0 };
-    groupedJobs.forEach((group) => {
-      group.jobs.forEach((job) => {
-        const paid = getJobPaidAmount(job);
-        if (paid <= 0) return;
-        if (job.paymentMode === 'Cash') bd.cash = (bd.cash || 0) + paid;
-        else if (job.paymentMode === 'UPI') bd.upi = (bd.upi || 0) + paid;
-        else if (job.paymentMode === 'Bank') bd.bank = (bd.bank || 0) + paid;
-        else if (job.paymentMode === 'Cheque') bd.cheque = (bd.cheque || 0) + paid;
-      });
-    });
-    return bd;
-  }, [groupedJobs]);
+    const visibleJobIds = new Set<number>();
+    groupedJobs.forEach((group) => group.jobs.forEach((job) => visibleJobIds.add(job.id)));
+
+    return splitCollectionsByMode(
+      buildCollectionRecords(rawJobs, payments).filter(
+        (record) => record.jobId !== null && visibleJobIds.has(record.jobId)
+      )
+    );
+  }, [groupedJobs, rawJobs, payments]);
 
   const exportSummaryMetrics = useMemo(
     () => [
@@ -971,6 +1139,10 @@ export function RecordsScreen() {
       return;
     try {
       await Promise.all(selectedGroup.jobs.map((job) => deleteJob(job.id)));
+      await removeCardExcess(
+        selectedGroup.primary.customerId,
+        selectedGroup.primary.jobCardId || ''
+      );
       toast.success('Deleted', `JobCard ${cardId} removed`);
       setSelectedCardKey(null);
     } catch {
@@ -1004,6 +1176,10 @@ export function RecordsScreen() {
           [...new Set(group.jobs.map((j) => (j.vehicleNo || '').trim()).filter(Boolean))].join(
             ', '
           ) || '-';
+        const handlers =
+          [...new Set(group.jobs.map((j) => (j.rmpHandler || '').trim()).filter(Boolean))].join(
+            ', '
+          ) || '-';
         const workLines = group.jobs
           .map((j) => {
             const isSpot = j.isSpotWork || j.workMode === 'Spot';
@@ -1028,6 +1204,10 @@ export function RecordsScreen() {
           dcNo: dcNos,
           dcDate: dcDates,
           vehicleNo: vehicleNos,
+          handler: handlers,
+          flowType: (group.jobs.some((j) => isAgentWorkJob(j)) ? 'agent_work' : 'slw_work') as
+            | 'slw_work'
+            | 'agent_work',
         };
       }),
     [groupedJobs, getCustomer]
@@ -1085,6 +1265,10 @@ export function RecordsScreen() {
       isRmpSelected && rmpHandlerFilter
         ? `<span class="hdr-handler-pill">Handler: ${escapeHtml(rmpHandlerFilter)}</span>`
         : '';
+    const workNameBadge =
+      showFlowFilter && jobFlowFilter === 'agent_work' && agentWorkNameFilter
+        ? `<span class="hdr-handler-pill">Job: ${escapeHtml(agentWorkNameFilter)}</span>`
+        : '';
     const generatedStr = new Date().toLocaleDateString('en-IN', {
       year: 'numeric',
       month: 'long',
@@ -1099,27 +1283,44 @@ export function RecordsScreen() {
       })
       .join('');
 
-    const bodyRows = sortedReportRows
-      .map(
-        (row, i) =>
-          `<tr>${showSno ? `<td>${i + 1}</td>` : ''}${keys
-            .map((k) => {
-              let value: string;
-              if (k === 'date') {
-                value = escapeHtml(formatReportDateCell(row[k]));
-              } else if (k === 'workLines') {
-                value = String(row[k] ?? '-')
-                  .split('\n')
-                  .map((line) => escapeHtml(line))
-                  .join('<br>');
-              } else {
-                value = escapeHtml(String(row[k] ?? '-'));
-              }
-              return `<td${rightAlign.has(k) ? ' class="r"' : ''}>${value}</td>`;
-            })
-            .join('')}</tr>`
-      )
-      .join('');
+    const buildTableHtml = (rows: typeof sortedReportRows) => {
+      const bodyRows = rows
+        .map(
+          (row, i) =>
+            `<tr>${showSno ? `<td>${i + 1}</td>` : ''}${keys
+              .map((k) => {
+                let value: string;
+                if (k === 'date') {
+                  value = escapeHtml(formatReportDateCell(row[k]));
+                } else if (k === 'workLines') {
+                  value = String(row[k] ?? '-')
+                    .split('\n')
+                    .map((line) => escapeHtml(line))
+                    .join('<br>');
+                } else {
+                  value = escapeHtml(String(row[k] ?? '-'));
+                }
+                return `<td${rightAlign.has(k) ? ' class="r"' : ''}>${value}</td>`;
+              })
+              .join('')}</tr>`
+        )
+        .join('');
+      return `<table>
+    <thead><tr>${headerCells}</tr></thead>
+    <tbody>${bodyRows}</tbody>
+  </table>`;
+    };
+
+    const buildMiniSummaryHtml = (totals: ReturnType<typeof summarizeJobGroups>) => {
+      const items = buildSectionSummaryItems(totals);
+      if (items.length === 0) return '';
+      return `<div class="stats stats--section">${items
+        .map(
+          (m) =>
+            `<div class="sc"><span>${escapeHtml(m.label)}</span><strong>${escapeHtml(m.value)}</strong></div>`
+        )
+        .join('')}</div>`;
+    };
 
     const summaryHtml =
       selectedExportSummaryMetrics.length > 0
@@ -1130,6 +1331,15 @@ export function RecordsScreen() {
             )
             .join('')}</div>`
         : '';
+
+    const sectionsHtml = shouldSplitSections
+      ? `<h3 class="section-title">SLW Work</h3>
+  ${buildMiniSummaryHtml(summarizeJobGroups(slwWorkGroups))}
+  ${buildTableHtml(sortedReportRows.filter((r) => r.flowType !== 'agent_work'))}
+  <h3 class="section-title">Leaf Work</h3>
+  ${buildMiniSummaryHtml(summarizeJobGroups(leafWorkGroups))}
+  ${buildTableHtml(sortedReportRows.filter((r) => r.flowType === 'agent_work'))}`
+      : buildTableHtml(sortedReportRows);
 
     return `<style>
 *{margin:0;padding:0;box-sizing:border-box}
@@ -1146,6 +1356,9 @@ body{font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif;backgrou
 .hdr-customer-pill{display:inline-flex;align-items:center;font-size:12px;font-weight:700;padding:3px 10px;border-radius:999px;background:#eef7ff;border:1px solid #bfdbfe;color:#1d4ed8}
 .hdr-handler-pill{display:inline-flex;align-items:center;font-size:11px;font-weight:600;padding:3px 10px;border-radius:999px;background:#fffbeb;border:1px solid #fcd34d;color:#b45309}
 .stats{display:grid;grid-template-columns:repeat(auto-fit,minmax(128px,1fr));gap:10px;margin-bottom:20px}
+.section-title{font-size:15px;font-weight:750;letter-spacing:-.01em;color:#181a2c;margin:24px 0 10px;padding-bottom:8px;border-bottom:1.5px solid #c8cde2}
+.section-title:first-of-type{margin-top:0}
+.stats--section{margin-bottom:12px}
 .sc{background:#eef0f8;border:1px solid #d8deef;border-radius:10px;padding:10px 12px}
 .sc.g{border-color:#b7e8c8}.sc.r{border-color:#f3c2c2}.sc.n{border-color:#d8deef}
 .sc span{display:block;font-size:10px;color:#8489a6;text-transform:uppercase;letter-spacing:.06em;font-weight:650;margin-bottom:5px}
@@ -1171,14 +1384,11 @@ tbody tr:last-child td{border-bottom:none}
     </div>
       <div class="hdr-meta">
       <p class="hdr-period">${escapeHtml(periodStr)}</p>
-      <p class="hdr-meta-line"><span class="hdr-customer-pill">${escapeHtml(customerLabel)}</span>${handlerBadge}</p>
+      <p class="hdr-meta-line"><span class="hdr-customer-pill">${escapeHtml(customerLabel)}</span>${handlerBadge}${workNameBadge}</p>
     </div>
   </div>
   ${summaryHtml}
-  <table>
-    <thead><tr>${headerCells}</tr></thead>
-    <tbody>${bodyRows}</tbody>
-  </table>
+  ${sectionsHtml}
   <div class="foot">Siva Lathe Works - Job Records - ${escapeHtml(periodStr)} - Generated on ${escapeHtml(generatedStr)}</div>
 </div>`;
   };
@@ -1287,6 +1497,51 @@ tbody tr:last-child td{border-bottom:none}
     setShowExportMenu(false);
   };
 
+  function summarizeJobGroups(groups: typeof groupedJobs) {
+    let totalBill = 0;
+    let totalNet = 0;
+    let totalPaid = 0;
+    let totalPending = 0;
+    let totalCommission = 0;
+    groups.forEach((group) => {
+      const payment = getJobCardPaymentSummary(group.jobs);
+      totalBill += payment.finalBill;
+      totalNet += payment.net;
+      totalPaid += payment.paid;
+      totalPending += payment.pending;
+      totalCommission += group.jobs.reduce((s, j) => s + getJobWorkerCommissionExpense(j), 0);
+    });
+    return {
+      totalCards: groups.length,
+      totalBill,
+      totalNet,
+      totalPaid,
+      totalPending,
+      totalCommission,
+    };
+  }
+
+  function buildSectionSummaryItems(totals: ReturnType<typeof summarizeJobGroups>) {
+    const items: { key: keyof ExportSummaryFields; label: string; value: string }[] = [
+      { key: 'totalCards', label: 'Job Cards', value: String(totals.totalCards) },
+      { key: 'totalBill', label: 'Final Bill', value: formatCurrency(totals.totalBill) },
+      {
+        key: 'totalCommission',
+        label: 'Commission',
+        value: formatCurrency(totals.totalCommission),
+      },
+      { key: 'totalNet', label: 'Our Net', value: formatCurrency(totals.totalNet) },
+      { key: 'totalPaid', label: 'Received', value: formatCurrency(totals.totalPaid) },
+      { key: 'totalPending', label: 'Outstanding', value: formatCurrency(totals.totalPending) },
+    ];
+    return items.filter((item) => exportSummaryFields[item.key]);
+  }
+
+  const splitByFlow = showFlowFilter && jobFlowFilter === 'all';
+  const slwWorkGroups = groupedJobs.filter((g) => !g.jobs.some((j) => isAgentWorkJob(j)));
+  const leafWorkGroups = groupedJobs.filter((g) => g.jobs.some((j) => isAgentWorkJob(j)));
+  const shouldSplitSections = splitByFlow && slwWorkGroups.length > 0 && leafWorkGroups.length > 0;
+
   const handleExportPdf = async () => {
     try {
       const [{ default: jsPDF }, { default: autoTable }] = await Promise.all([
@@ -1304,8 +1559,95 @@ tbody tr:last-child td{border-bottom:none}
       ]);
       const doc = new jsPDF({ orientation: 'portrait', unit: 'mm', format: 'a4' });
       const pageW = doc.internal.pageSize.getWidth();
+      const pageH = doc.internal.pageSize.getHeight();
       const margin = 10;
       const toPdfText = (value: string) => value.replace(/\u20B9/g, 'Rs ');
+
+      const getLastAutoTableFinalY = (): number => {
+        const docWithTable = doc as unknown as { lastAutoTable?: { finalY: number } };
+        return docWithTable.lastAutoTable?.finalY ?? 0;
+      };
+
+      const drawMetricCards = (
+        items: { label: string; value: string; highlighted?: boolean }[],
+        y: number,
+        cardHeight = 10,
+        fontSize = 8.4
+      ) => {
+        const cardGap = 2.5;
+        const cardWidth = (pageW - margin * 2 - cardGap * (items.length - 1)) / items.length;
+        items.forEach((item, idx) => {
+          const x = margin + idx * (cardWidth + cardGap);
+          if (item.highlighted) {
+            doc.setDrawColor(245, 200, 90);
+            doc.setFillColor(255, 247, 208);
+          } else {
+            doc.setDrawColor(210, 218, 235);
+            doc.setFillColor(238, 242, 251);
+          }
+          doc.roundedRect(x, y, cardWidth, cardHeight, 1.8, 1.8, 'FD');
+          doc.setFont('helvetica', 'bold');
+          doc.setFontSize(fontSize);
+          doc.setTextColor(
+            item.highlighted ? 146 : 24,
+            item.highlighted ? 98 : 26,
+            item.highlighted ? 20 : 44
+          );
+          doc.text(`${item.label}: ${item.value}`, x + cardWidth / 2, y + cardHeight * 0.63, {
+            align: 'center',
+          });
+        });
+        return y + cardHeight + 4;
+      };
+
+      const drawSectionTitle = (title: string, y: number) => {
+        doc.setFont('helvetica', 'bold');
+        doc.setFontSize(11.5);
+        doc.setTextColor(24, 26, 44);
+        doc.text(title, margin, y + 4.5);
+        doc.setDrawColor(200, 206, 224);
+        doc.setLineWidth(0.3);
+        doc.line(margin, y + 6.5, pageW - margin, y + 6.5);
+        return y + 11;
+      };
+
+      const columnStyles: Record<number, { halign: 'left' | 'right' | 'center' }> = {};
+      const numericColumnIndexes = new Set<number>();
+      keys.forEach((k, idx) => {
+        const colIndex = showSno ? idx + 1 : idx;
+        if (rightAlign.has(k)) {
+          columnStyles[colIndex] = { halign: 'right' };
+          numericColumnIndexes.add(colIndex);
+        }
+      });
+
+      const drawTable = (rows: typeof sortedReportRows, y: number) => {
+        const tableBody = rows.map((row, i) => {
+          const values = keys.map((k) => {
+            if (k === 'date') return formatReportDateCell(row[k]);
+            const value = row[k];
+            return value === null || value === undefined || value === '' ? '-' : String(value);
+          });
+          return showSno ? [String(i + 1), ...values] : values;
+        });
+
+        autoTable(doc, {
+          startY: y,
+          margin: { left: margin, right: margin },
+          tableWidth: pageW - margin * 2,
+          head: [headers],
+          body: tableBody,
+          styles: { fontSize: 7.8, cellPadding: 2, overflow: 'linebreak' },
+          headStyles: { fillColor: [237, 240, 248], textColor: [24, 26, 44], fontStyle: 'bold' },
+          columnStyles,
+          didParseCell: (hookData) => {
+            if (hookData.section === 'head' && numericColumnIndexes.has(hookData.column.index)) {
+              hookData.cell.styles.halign = 'right';
+            }
+          },
+        });
+        return getLastAutoTableFinalY() + 6;
+      };
 
       let startY = 10;
       const handlerName = rmpHandlerFilter ?? 'All';
@@ -1330,71 +1672,34 @@ tbody tr:last-child td{border-bottom:none}
           Boolean(item)
         );
       metricRowItems.push({ label: 'Handler', value: handlerName, highlighted: true });
-      const cardGap = 2.5;
-      const cardHeight = 10;
-      const cardWidth =
-        (pageW - margin * 2 - cardGap * (metricRowItems.length - 1)) / metricRowItems.length;
-      const cardY = startY;
 
-      metricRowItems.forEach((item, idx) => {
-        const x = margin + idx * (cardWidth + cardGap);
-        if (item.highlighted) {
-          doc.setDrawColor(245, 200, 90);
-          doc.setFillColor(255, 247, 208);
-        } else {
-          doc.setDrawColor(210, 218, 235);
-          doc.setFillColor(238, 242, 251);
-        }
-        doc.roundedRect(x, cardY, cardWidth, cardHeight, 1.8, 1.8, 'FD');
-        doc.setFont('helvetica', 'bold');
-        doc.setFontSize(8.4);
-        doc.setTextColor(
-          item.highlighted ? 146 : 24,
-          item.highlighted ? 98 : 26,
-          item.highlighted ? 20 : 44
+      startY = drawMetricCards(metricRowItems, startY);
+
+      if (shouldSplitSections) {
+        const slwRows = sortedReportRows.filter((r) => r.flowType !== 'agent_work');
+        const leafRows = sortedReportRows.filter((r) => r.flowType === 'agent_work');
+
+        startY = drawSectionTitle('SLW Work', startY);
+        const slwMetrics = buildSectionSummaryItems(summarizeJobGroups(slwWorkGroups)).map(
+          (m) => ({ label: m.label, value: toPdfText(m.value) })
         );
-        doc.text(`${item.label}: ${item.value}`, x + cardWidth / 2, cardY + 6.3, {
-          align: 'center',
-        });
-      });
+        if (slwMetrics.length > 0) startY = drawMetricCards(slwMetrics, startY, 8.5, 7.6);
+        startY = drawTable(slwRows, startY);
 
-      startY = cardY + cardHeight + 4;
-
-      const tableHeaders = headers;
-      const tableBody = sortedReportRows.map((row, i) => {
-        const values = keys.map((k) => {
-          if (k === 'date') return formatReportDateCell(row[k]);
-          const value = row[k];
-          return value === null || value === undefined || value === '' ? '-' : String(value);
-        });
-        return showSno ? [String(i + 1), ...values] : values;
-      });
-
-      const columnStyles: Record<number, { halign: 'left' | 'right' | 'center' }> = {};
-      const numericColumnIndexes = new Set<number>();
-      keys.forEach((k, idx) => {
-        const colIndex = showSno ? idx + 1 : idx;
-        if (rightAlign.has(k)) {
-          columnStyles[colIndex] = { halign: 'right' };
-          numericColumnIndexes.add(colIndex);
+        if (startY > pageH - 40) {
+          doc.addPage();
+          startY = 10;
         }
-      });
 
-      autoTable(doc, {
-        startY,
-        margin: { left: margin, right: margin },
-        tableWidth: pageW - margin * 2,
-        head: [tableHeaders],
-        body: tableBody,
-        styles: { fontSize: 7.8, cellPadding: 2, overflow: 'linebreak' },
-        headStyles: { fillColor: [237, 240, 248], textColor: [24, 26, 44], fontStyle: 'bold' },
-        columnStyles,
-        didParseCell: (hookData) => {
-          if (hookData.section === 'head' && numericColumnIndexes.has(hookData.column.index)) {
-            hookData.cell.styles.halign = 'right';
-          }
-        },
-      });
+        startY = drawSectionTitle('Leaf Work', startY);
+        const leafMetrics = buildSectionSummaryItems(summarizeJobGroups(leafWorkGroups)).map(
+          (m) => ({ label: m.label, value: toPdfText(m.value) })
+        );
+        if (leafMetrics.length > 0) startY = drawMetricCards(leafMetrics, startY, 8.5, 7.6);
+        drawTable(leafRows, startY);
+      } else {
+        drawTable(sortedReportRows, startY);
+      }
 
       doc.save(`slw-records-${today}.pdf`);
       toast.success('PDF Downloaded', `slw-records-${today}.pdf`);
@@ -1791,7 +2096,7 @@ tbody tr:last-child td{border-bottom:none}
 
         {isRmpSelected && (
           <div className="records-payment-filter">
-            {(['all', 'Bhai', 'Raja'] as const).map((h) => (
+            {(['all', ...RMP_HANDLERS] as const).map((h) => (
               <button
                 key={h}
                 type="button"
@@ -1814,6 +2119,29 @@ tbody tr:last-child td{border-bottom:none}
                 onClick={() => setJobFlowFilter(f)}
               >
                 {f === 'all' ? 'All Work' : f === 'slw_work' ? 'SLW Work' : 'Agent Work'}
+              </button>
+            ))}
+          </div>
+        )}
+
+        {showFlowFilter && jobFlowFilter === 'agent_work' && agentWorkNameOptions.length > 1 && (
+          <div className="records-payment-filter">
+            <button
+              type="button"
+              className={`records-pf-btn${agentWorkNameFilter === null ? ' active' : ''}`}
+              onClick={() => setAgentWorkNameFilter(null)}
+            >
+              All Jobs
+            </button>
+            {agentWorkNameOptions.map((name) => (
+              <button
+                key={name}
+                type="button"
+                className={`records-pf-btn records-pf-btn--name${agentWorkNameFilter === name ? ' active' : ''}`}
+                onClick={() => setAgentWorkNameFilter(name)}
+                title={name}
+              >
+                {name}
               </button>
             ))}
           </div>
@@ -2377,335 +2705,263 @@ tbody tr:last-child td{border-bottom:none}
           </div>
         )
       ) : (
-        <div ref={tableContainerRef} className="records-table-wrap records-table-virtual">
-          <table className="records-table">
-            <thead>
-              <tr>
-                <th
-                  className={`slw-sortable-th${tableSort?.key === 'date' ? ' is-active' : ''}`}
-                  role="button"
-                  tabIndex={0}
-                  onClick={() => toggleTableSort('date')}
-                  onKeyDown={(e) => {
-                    if (e.key === 'Enter' || e.key === ' ') {
-                      e.preventDefault();
-                      toggleTableSort('date');
-                    }
-                  }}
-                >
-                  DATE {tableSortMark('date')}
-                </th>
-                <th
-                  className={`slw-sortable-th${tableSort?.key === 'card' ? ' is-active' : ''}`}
-                  role="button"
-                  tabIndex={0}
-                  onClick={() => toggleTableSort('card')}
-                  onKeyDown={(e) => {
-                    if (e.key === 'Enter' || e.key === ' ') {
-                      e.preventDefault();
-                      toggleTableSort('card');
-                    }
-                  }}
-                >
-                  CARD {tableSortMark('card')}
-                </th>
-                {showBillNoColumn && (
+        <>
+          {sortedTableRows.length > VIRTUALIZE_ROW_THRESHOLD && (
+            <div className="records-window-bar">
+              <span className="records-window-msg">
+                {isVirtualized
+                  ? `Showing a scrolling window of ${sortedTableRows.length} rows — Ctrl+F only searches rows on screen.`
+                  : `All ${sortedTableRows.length} rows rendered — Ctrl+F searches every row.`}
+              </span>
+              <button
+                type="button"
+                className="records-window-btn"
+                onClick={() => setShowAllRows((prev) => !prev)}
+              >
+                {isVirtualized
+                  ? `Render all ${sortedTableRows.length} rows`
+                  : 'Back to fast scrolling'}
+              </button>
+            </div>
+          )}
+          <div
+            ref={tableContainerRef}
+            className={`records-table-wrap${isVirtualized ? ' records-table-virtual' : ''}`}
+          >
+            <table className="records-table">
+              <thead>
+                <tr>
                   <th
-                    className={`slw-sortable-th${tableSort?.key === 'billNo' ? ' is-active' : ''}`}
+                    className={`slw-sortable-th${tableSort?.key === 'date' ? ' is-active' : ''}`}
                     role="button"
                     tabIndex={0}
-                    onClick={() => toggleTableSort('billNo')}
+                    onClick={() => toggleTableSort('date')}
                     onKeyDown={(e) => {
                       if (e.key === 'Enter' || e.key === ' ') {
                         e.preventDefault();
-                        toggleTableSort('billNo');
+                        toggleTableSort('date');
                       }
                     }}
                   >
-                    BILL NO {tableSortMark('billNo')}
+                    DATE {tableSortMark('date')}
                   </th>
-                )}
-                {showDcNoColumn && (
                   <th
-                    className={`slw-sortable-th${tableSort?.key === 'dcNo' ? ' is-active' : ''}`}
+                    className={`slw-sortable-th${tableSort?.key === 'card' ? ' is-active' : ''}`}
                     role="button"
                     tabIndex={0}
-                    onClick={() => toggleTableSort('dcNo')}
+                    onClick={() => toggleTableSort('card')}
                     onKeyDown={(e) => {
                       if (e.key === 'Enter' || e.key === ' ') {
                         e.preventDefault();
-                        toggleTableSort('dcNo');
+                        toggleTableSort('card');
                       }
                     }}
                   >
-                    DC NO {tableSortMark('dcNo')}
+                    CARD {tableSortMark('card')}
                   </th>
-                )}
-                <th
-                  className={`slw-sortable-th${tableSort?.key === 'customer' ? ' is-active' : ''}`}
-                  role="button"
-                  tabIndex={0}
-                  onClick={() => toggleTableSort('customer')}
-                  onKeyDown={(e) => {
-                    if (e.key === 'Enter' || e.key === ' ') {
-                      e.preventDefault();
-                      toggleTableSort('customer');
-                    }
-                  }}
-                >
-                  CUSTOMER {tableSortMark('customer')}
-                </th>
-                <th
-                  className={`slw-sortable-th${tableSort?.key === 'customerType' ? ' is-active' : ''}`}
-                  role="button"
-                  tabIndex={0}
-                  onClick={() => toggleTableSort('customerType')}
-                  onKeyDown={(e) => {
-                    if (e.key === 'Enter' || e.key === ' ') {
-                      e.preventDefault();
-                      toggleTableSort('customerType');
-                    }
-                  }}
-                >
-                  CUSTOMER TYPE {tableSortMark('customerType')}
-                </th>
-                <th
-                  className={`slw-sortable-th${tableSort?.key === 'lines' ? ' is-active' : ''}`}
-                  role="button"
-                  tabIndex={0}
-                  onClick={() => toggleTableSort('lines')}
-                  onKeyDown={(e) => {
-                    if (e.key === 'Enter' || e.key === ' ') {
-                      e.preventDefault();
-                      toggleTableSort('lines');
-                    }
-                  }}
-                >
-                  LINES {tableSortMark('lines')}
-                </th>
-                <th
-                  className={`numeric slw-sortable-th${tableSort?.key === 'finalBill' ? ' is-active' : ''}`}
-                  role="button"
-                  tabIndex={0}
-                  onClick={() => toggleTableSort('finalBill')}
-                  onKeyDown={(e) => {
-                    if (e.key === 'Enter' || e.key === ' ') {
-                      e.preventDefault();
-                      toggleTableSort('finalBill');
-                    }
-                  }}
-                >
-                  FINAL BILL {tableSortMark('finalBill')}
-                </th>
-                <th
-                  className={`numeric slw-sortable-th${tableSort?.key === 'commission' ? ' is-active' : ''}`}
-                  role="button"
-                  tabIndex={0}
-                  onClick={() => toggleTableSort('commission')}
-                  onKeyDown={(e) => {
-                    if (e.key === 'Enter' || e.key === ' ') {
-                      e.preventDefault();
-                      toggleTableSort('commission');
-                    }
-                  }}
-                >
-                  WORKER COMMISSION {tableSortMark('commission')}
-                </th>
-                <th
-                  className={`numeric slw-sortable-th${tableSort?.key === 'ourNet' ? ' is-active' : ''}`}
-                  role="button"
-                  tabIndex={0}
-                  onClick={() => toggleTableSort('ourNet')}
-                  onKeyDown={(e) => {
-                    if (e.key === 'Enter' || e.key === ' ') {
-                      e.preventDefault();
-                      toggleTableSort('ourNet');
-                    }
-                  }}
-                >
-                  OUR NET {tableSortMark('ourNet')}
-                </th>
-                <th
-                  className={`numeric slw-sortable-th${tableSort?.key === 'paid' ? ' is-active' : ''}`}
-                  role="button"
-                  tabIndex={0}
-                  onClick={() => toggleTableSort('paid')}
-                  onKeyDown={(e) => {
-                    if (e.key === 'Enter' || e.key === ' ') {
-                      e.preventDefault();
-                      toggleTableSort('paid');
-                    }
-                  }}
-                >
-                  PAID {tableSortMark('paid')}
-                </th>
-                <th
-                  className={`numeric slw-sortable-th${tableSort?.key === 'pending' ? ' is-active' : ''}`}
-                  role="button"
-                  tabIndex={0}
-                  onClick={() => toggleTableSort('pending')}
-                  onKeyDown={(e) => {
-                    if (e.key === 'Enter' || e.key === ' ') {
-                      e.preventDefault();
-                      toggleTableSort('pending');
-                    }
-                  }}
-                >
-                  PENDING {tableSortMark('pending')}
-                </th>
-                <th
-                  className={`slw-sortable-th${tableSort?.key === 'status' ? ' is-active' : ''}`}
-                  role="button"
-                  tabIndex={0}
-                  onClick={() => toggleTableSort('status')}
-                  onKeyDown={(e) => {
-                    if (e.key === 'Enter' || e.key === ' ') {
-                      e.preventDefault();
-                      toggleTableSort('status');
-                    }
-                  }}
-                >
-                  STATUS {tableSortMark('status')}
-                </th>
-                <th aria-label="Actions" />
-              </tr>
-            </thead>
-            <tbody>
-              {sortedTableRows.length === 0 ? (
-                <tr className="rec-table-empty">
-                  <td colSpan={12 + (showBillNoColumn ? 1 : 0) + (showDcNoColumn ? 1 : 0)}>
-                    No job cards found for the selected filters.
-                  </td>
+                  {showBillNoColumn && (
+                    <th
+                      className={`slw-sortable-th${tableSort?.key === 'billNo' ? ' is-active' : ''}`}
+                      role="button"
+                      tabIndex={0}
+                      onClick={() => toggleTableSort('billNo')}
+                      onKeyDown={(e) => {
+                        if (e.key === 'Enter' || e.key === ' ') {
+                          e.preventDefault();
+                          toggleTableSort('billNo');
+                        }
+                      }}
+                    >
+                      BILL NO {tableSortMark('billNo')}
+                    </th>
+                  )}
+                  {showDcNoColumn && (
+                    <th
+                      className={`slw-sortable-th${tableSort?.key === 'dcNo' ? ' is-active' : ''}`}
+                      role="button"
+                      tabIndex={0}
+                      onClick={() => toggleTableSort('dcNo')}
+                      onKeyDown={(e) => {
+                        if (e.key === 'Enter' || e.key === ' ') {
+                          e.preventDefault();
+                          toggleTableSort('dcNo');
+                        }
+                      }}
+                    >
+                      DC NO {tableSortMark('dcNo')}
+                    </th>
+                  )}
+                  <th
+                    className={`slw-sortable-th${tableSort?.key === 'customer' ? ' is-active' : ''}`}
+                    role="button"
+                    tabIndex={0}
+                    onClick={() => toggleTableSort('customer')}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter' || e.key === ' ') {
+                        e.preventDefault();
+                        toggleTableSort('customer');
+                      }
+                    }}
+                  >
+                    CUSTOMER {tableSortMark('customer')}
+                  </th>
+                  <th
+                    className={`slw-sortable-th${tableSort?.key === 'customerType' ? ' is-active' : ''}`}
+                    role="button"
+                    tabIndex={0}
+                    onClick={() => toggleTableSort('customerType')}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter' || e.key === ' ') {
+                        e.preventDefault();
+                        toggleTableSort('customerType');
+                      }
+                    }}
+                  >
+                    CUSTOMER TYPE {tableSortMark('customerType')}
+                  </th>
+                  <th
+                    className={`slw-sortable-th${tableSort?.key === 'lines' ? ' is-active' : ''}`}
+                    role="button"
+                    tabIndex={0}
+                    onClick={() => toggleTableSort('lines')}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter' || e.key === ' ') {
+                        e.preventDefault();
+                        toggleTableSort('lines');
+                      }
+                    }}
+                  >
+                    LINES {tableSortMark('lines')}
+                  </th>
+                  <th
+                    className={`numeric slw-sortable-th${tableSort?.key === 'finalBill' ? ' is-active' : ''}`}
+                    role="button"
+                    tabIndex={0}
+                    onClick={() => toggleTableSort('finalBill')}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter' || e.key === ' ') {
+                        e.preventDefault();
+                        toggleTableSort('finalBill');
+                      }
+                    }}
+                  >
+                    FINAL BILL {tableSortMark('finalBill')}
+                  </th>
+                  <th
+                    className={`numeric slw-sortable-th${tableSort?.key === 'commission' ? ' is-active' : ''}`}
+                    role="button"
+                    tabIndex={0}
+                    onClick={() => toggleTableSort('commission')}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter' || e.key === ' ') {
+                        e.preventDefault();
+                        toggleTableSort('commission');
+                      }
+                    }}
+                  >
+                    WORKER COMMISSION {tableSortMark('commission')}
+                  </th>
+                  <th
+                    className={`numeric slw-sortable-th${tableSort?.key === 'ourNet' ? ' is-active' : ''}`}
+                    role="button"
+                    tabIndex={0}
+                    onClick={() => toggleTableSort('ourNet')}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter' || e.key === ' ') {
+                        e.preventDefault();
+                        toggleTableSort('ourNet');
+                      }
+                    }}
+                  >
+                    OUR NET {tableSortMark('ourNet')}
+                  </th>
+                  <th
+                    className={`numeric slw-sortable-th${tableSort?.key === 'paid' ? ' is-active' : ''}`}
+                    role="button"
+                    tabIndex={0}
+                    onClick={() => toggleTableSort('paid')}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter' || e.key === ' ') {
+                        e.preventDefault();
+                        toggleTableSort('paid');
+                      }
+                    }}
+                  >
+                    PAID {tableSortMark('paid')}
+                  </th>
+                  <th
+                    className={`numeric slw-sortable-th${tableSort?.key === 'pending' ? ' is-active' : ''}`}
+                    role="button"
+                    tabIndex={0}
+                    onClick={() => toggleTableSort('pending')}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter' || e.key === ' ') {
+                        e.preventDefault();
+                        toggleTableSort('pending');
+                      }
+                    }}
+                  >
+                    PENDING {tableSortMark('pending')}
+                  </th>
+                  <th
+                    className={`slw-sortable-th${tableSort?.key === 'status' ? ' is-active' : ''}`}
+                    role="button"
+                    tabIndex={0}
+                    onClick={() => toggleTableSort('status')}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter' || e.key === ' ') {
+                        e.preventDefault();
+                        toggleTableSort('status');
+                      }
+                    }}
+                  >
+                    STATUS {tableSortMark('status')}
+                  </th>
+                  <th aria-label="Actions" />
                 </tr>
-              ) : (
-                (() => {
-                  const virtualRows = rowVirtualizer.getVirtualItems();
-                  const totalSize = rowVirtualizer.getTotalSize();
-                  const paddingTop = virtualRows.length > 0 ? virtualRows[0].start : 0;
-                  const paddingBottom =
-                    virtualRows.length > 0 ? totalSize - (virtualRows.at(-1)?.end ?? 0) : 0;
-                  const colSpan = 12 + (showBillNoColumn ? 1 : 0) + (showDcNoColumn ? 1 : 0);
-                  return (
-                    <>
-                      {paddingTop > 0 && (
-                        <tr>
-                          <td style={{ height: paddingTop }} colSpan={colSpan} />
-                        </tr>
-                      )}
-                      {virtualRows.map((virtualRow) => {
-                        const row = sortedTableRows[virtualRow.index];
-                        if (!row) return null;
-                        const cust = getCustomer(
-                          groupedJobs.find((g) => g.key === row.id)?.primary.customerId ?? 0
-                        );
-                        const extra = row.lineCount - 1;
-                        const firstWork = row.workSummary.split(', ')[0] || '';
-                        const linesDesc = extra > 0 ? `${firstWork} +${extra}` : firstWork;
-                        return (
-                          <tr
-                            key={row.id}
-                            className="rec-row"
-                            onClick={() => setSelectedCardKey(row.id)}
-                            tabIndex={0}
-                            onKeyDown={(e) => {
-                              if (e.key === 'Enter' || e.key === ' ') {
-                                e.preventDefault();
-                                setSelectedCardKey(row.id);
-                              }
-                            }}
-                          >
-                            <td>
-                              <span className="rec-date-cell">{formatExportDate(row.date)}</span>
-                            </td>
-                            <td>
-                              <span className="rec-card-id">{row.jobCardId}</span>
-                            </td>
-                            {showBillNoColumn && (
-                              <td>
-                                <span className="mono">{row.billNo || '-'}</span>
-                              </td>
-                            )}
-                            {showDcNoColumn && (
-                              <td>
-                                <span className="mono">{row.dcNo || '-'}</span>
-                              </td>
-                            )}
-                            <td>
-                              <div className="rec-cust-name">{row.customerName}</div>
-                              {cust?.shortCode && (
-                                <div className="rec-cust-code">{cust.shortCode}</div>
-                              )}
-                            </td>
-                            <td>{row.customerType || '-'}</td>
-                            <td>
-                              <div className="rec-lines-count">
-                                {row.lineCount} {row.lineCount === 1 ? 'line' : 'lines'}
-                              </div>
-                              {linesDesc && <div className="rec-lines-desc">{linesDesc}</div>}
-                            </td>
-                            <td className="numeric">{formatCurrency(row.finalBill)}</td>
-                            <td className="numeric">
-                              {row.commission > 0 ? (
-                                formatCurrency(row.commission)
-                              ) : (
-                                <span className="rec-zero">-</span>
-                              )}
-                            </td>
-                            <td className="numeric">{formatCurrency(row.ourNet)}</td>
-                            <td
-                              className={`numeric ${row.paymentStatus === 'Paid' ? 'rec-paid' : row.paymentStatus === 'Partially Paid' ? 'rec-partial' : 'rec-zero'}`}
-                            >
-                              {formatCurrency(row.paid)}
-                            </td>
-                            <td
-                              className={`numeric ${row.pending > 0 ? 'rec-pending-val' : 'rec-zero'}`}
-                            >
-                              {row.pending > 0 ? formatCurrency(row.pending) : '-'}
-                            </td>
-                            <td>
-                              <StatusBadge status={row.paymentStatus} />
-                            </td>
-                            <td>
-                              <div className="rec-row-actions">
-                                <button
-                                  type="button"
-                                  className="rec-act-btn"
-                                  onClick={(e) => {
-                                    e.stopPropagation();
-                                    setSelectedCardKey(row.id);
-                                  }}
-                                  title="View"
-                                >
-                                  <svg
-                                    width="13"
-                                    height="13"
-                                    viewBox="0 0 24 24"
-                                    fill="none"
-                                    stroke="currentColor"
-                                    strokeWidth="1.7"
-                                    aria-hidden="true"
-                                  >
-                                    <path d="M11 4H4a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-7" />
-                                    <path d="M18.5 2.5a2.121 2.121 0 0 1 3 3L12 15l-4 1 1-4 9.5-9.5z" />
-                                  </svg>
-                                </button>
-                              </div>
-                            </td>
+              </thead>
+              <tbody>
+                {sortedTableRows.length === 0 ? (
+                  <tr className="rec-table-empty">
+                    <td colSpan={12 + (showBillNoColumn ? 1 : 0) + (showDcNoColumn ? 1 : 0)}>
+                      No job cards found for the selected filters.
+                    </td>
+                  </tr>
+                ) : isVirtualized ? (
+                  (() => {
+                    const virtualRows = rowVirtualizer.getVirtualItems();
+                    const totalSize = rowVirtualizer.getTotalSize();
+                    const paddingTop = virtualRows.length > 0 ? virtualRows[0].start : 0;
+                    const paddingBottom =
+                      virtualRows.length > 0 ? totalSize - (virtualRows.at(-1)?.end ?? 0) : 0;
+                    const colSpan = 12 + (showBillNoColumn ? 1 : 0) + (showDcNoColumn ? 1 : 0);
+                    return (
+                      <>
+                        {paddingTop > 0 && (
+                          <tr>
+                            <td style={{ height: paddingTop }} colSpan={colSpan} />
                           </tr>
-                        );
-                      })}
-                      {paddingBottom > 0 && (
-                        <tr>
-                          <td style={{ height: paddingBottom }} colSpan={colSpan} />
-                        </tr>
-                      )}
-                    </>
-                  );
-                })()
-              )}
-            </tbody>
-          </table>
-        </div>
+                        )}
+                        {virtualRows.map((virtualRow) => {
+                          const row = sortedTableRows[virtualRow.index];
+                          if (!row) return null;
+                          return renderTableRow(row, virtualRow.index);
+                        })}
+                        {paddingBottom > 0 && (
+                          <tr>
+                            <td style={{ height: paddingBottom }} colSpan={colSpan} />
+                          </tr>
+                        )}
+                      </>
+                    );
+                  })()
+                ) : (
+                  sortedTableRows.map((row) => renderTableRow(row))
+                )}
+              </tbody>
+            </table>
+          </div>
+        </>
       )}
 
       {/* -- Modals */}
@@ -2726,4 +2982,3 @@ tbody tr:last-child td{border-bottom:none}
     </div>
   );
 }
-

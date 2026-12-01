@@ -72,7 +72,6 @@ model Job {
   commissionAmount          Decimal   @default(0) @db.Decimal(14, 2)
   commissionWorkerId        Int?
   commissionWorkerName      String?   @db.VarChar(120)
-  netAmount                 Decimal?  @db.Decimal(14, 2)
   date                      String    @db.VarChar(10)
   paymentStatus             String?   @db.VarChar(20)
   paymentMode               String?   @db.VarChar(20)
@@ -161,6 +160,32 @@ model CommissionPayment {
   @@index([customerId])
   @@index([date])
   @@map("commission_payments")
+}
+
+/// TDS deducted from an agent payout and later deposited with the government.
+///
+/// On agent work SLW pays the agent `amount - commission - tds` and keeps the TDS, so that
+/// cash sits in the business owing to someone else. Job rows record the deduction; this
+/// records the deposit that discharges it. Without both sides the liability only ever grows.
+///
+/// Deliberately section-agnostic — `periodFrom`/`periodTo` cover any grouping (monthly
+/// deposit, quarterly 26Q), and `challanNumber` is free text.
+model TdsRemittance {
+  id            Int      @id @default(autoincrement())
+  amount        Decimal  @db.Decimal(14, 2)
+  /// Date the deposit was actually made.
+  date          String   @db.VarChar(10)
+  /// Deduction period this deposit covers.
+  periodFrom    String   @db.VarChar(10)
+  periodTo      String   @db.VarChar(10)
+  challanNumber String?  @db.VarChar(60)
+  notes         String?
+  createdAt     DateTime @default(now())
+  updatedAt     DateTime @updatedAt
+
+  @@index([date])
+  @@index([periodFrom, periodTo])
+  @@map("tds_remittances")
 }
 
 model Expense {

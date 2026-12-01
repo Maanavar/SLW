@@ -575,3 +575,26 @@
     color: #111 !important;
   }
 }
+
+/* Balance-sheet note: cash in the bank that belongs to someone else. */
+.or-liability-note {
+  margin-top: 18px;
+  padding: 12px 14px;
+  border: 1px solid var(--amber-border);
+  border-radius: 8px;
+  background: var(--amber-soft);
+}
+
+.or-liability-title {
+  margin: 0 0 3px;
+  font-size: 13px;
+  font-weight: 700;
+  color: var(--text);
+}
+
+.or-liability-body {
+  margin: 0;
+  font-size: 12px;
+  line-height: 1.55;
+  color: var(--text-muted);
+}

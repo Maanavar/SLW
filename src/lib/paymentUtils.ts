@@ -3,7 +3,7 @@
  * Utilities for generating meaningful payment IDs and formatting payment data
  */
 
-import type { Payment, Customer } from '@/types';
+import type { Payment, PaymentMode, Customer } from '@/types';
 
 /**
  * Generate a meaningful payment ID based on customer, date and sequence
@@ -43,6 +43,31 @@ export function getPaymentDisplayId(payment: Payment, customer?: Customer): stri
 
   // Fallback to formatted ID
   return `PAY-${payment.id}`;
+}
+
+export type PaymentScopeKind = 'manual' | 'week' | 'month' | 'range';
+
+export const SINGLE_MODE_LABELS: Record<'cash' | 'upi' | 'bank' | 'cheque', PaymentMode> = {
+  cash: 'Cash',
+  upi: 'UPI',
+  bank: 'Bank',
+  cheque: 'Cheque',
+};
+
+/**
+ * Scope is what ties a voucher to the work it settles. Every screen that writes a payment
+ * must produce these three fields the same way — a payment filed against the day the cash
+ * arrived instead of the period of the work makes revenue and collections disagree.
+ */
+export function buildPaymentScopeFields(
+  scope: PaymentScopeKind,
+  input: { month?: string; from?: string; to?: string }
+): Pick<Payment, 'paymentForMonth' | 'paymentForFromDate' | 'paymentForDate'> {
+  if (scope === 'month') return { paymentForMonth: input.month };
+  if (scope === 'week' || scope === 'range') {
+    return { paymentForFromDate: input.from, paymentForDate: input.to };
+  }
+  return {};
 }
 
 /**

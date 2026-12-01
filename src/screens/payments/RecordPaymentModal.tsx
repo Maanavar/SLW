@@ -1,7 +1,8 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import type { FormEvent } from 'react';
 import { z } from 'zod';
 import { useDataStore } from '@/stores/dataStore';
+import { useResolvedJobs } from '@/hooks/useResolvedJobs';
 import { useCustomersQuery } from '@/hooks/useCustomersQuery';
 import { useToast } from '@/hooks/useToast';
 import { useFormErrors } from '@/hooks/useFormErrors';
@@ -14,7 +15,11 @@ import { Modal } from '@/components/ui/Modal';
 import { SearchableSelect } from '@/components/ui/SearchableSelect';
 import { PaymentModeGroup, type PaymentMode } from '@/components/ui/PaymentModeGroup';
 import { formatCurrency } from '@/lib/currencyUtils';
-import { generateMeaningfulPaymentId } from '@/lib/paymentUtils';
+import {
+  SINGLE_MODE_LABELS,
+  buildPaymentScopeFields,
+  generateMeaningfulPaymentId,
+} from '@/lib/paymentUtils';
 import {
   getLocalDateString,
   getMonthInputString,
@@ -36,13 +41,36 @@ function getMonthRange(month: string, today: string): { from: string; to: string
   return { from: `${yearStr}-${monthStr}-01`, to: monthEnd > today ? today : monthEnd };
 }
 
+export interface RecordPaymentPrefill {
+  customer?: Customer | null;
+  scope?: PaymentScope;
+  month?: string;
+  rangeFrom?: string;
+  rangeTo?: string;
+  amount?: number;
+  notes?: string;
+}
+
 interface RecordPaymentModalProps {
   isOpen: boolean;
   onClose: () => void;
+  /** Seeded on each open. A caller that already knows the customer and period (the
+   *  invoice screen) passes them so the scope is right by default rather than by memory. */
+  prefill?: RecordPaymentPrefill;
+  lockCustomer?: boolean;
 }
 
-export function RecordPaymentModal({ isOpen, onClose }: RecordPaymentModalProps) {
+export function RecordPaymentModal({
+  isOpen,
+  onClose,
+  prefill,
+  lockCustomer = false,
+}: RecordPaymentModalProps) {
   const { payments, addPayment, jobs } = useDataStore();
+  // calculateCustomerBalance reconciles vouchers against raw jobs itself, so it must
+  // keep `jobs`. Per-job pending math needs the resolved view or voucher-settled
+  // cards still look unpaid.
+  const resolvedJobs = useResolvedJobs();
   const { data: allCustomers = [] } = useCustomersQuery();
   const toast = useToast();
   const { errors: fieldErrors, validate: validateFields, clearError, clearAll: clearFieldErrors } = useFormErrors<z.infer<typeof corePaymentSchema>>();
@@ -71,7 +99,15 @@ export function RecordPaymentModal({ isOpen, onClose }: RecordPaymentModalProps)
 
   const customerBalance = useMemo(() => {
     if (!selectedCustomer) return { balance: 0 };
-    return { balance: calculateCustomerBalance(jobs, payments, selectedCustomer.id, selectedCustomer.openingBalance || 0) };
+    return {
+      balance: calculateCustomerBalance(
+        jobs,
+        payments,
+        selectedCustomer.id,
+        selectedCustomer.openingBalance || 0,
+        selectedCustomer.advanceBalance || 0
+      ),
+    };
   }, [selectedCustomer, jobs, payments]);
 
   const scopeRange = useMemo(() => {
@@ -83,19 +119,29 @@ export function RecordPaymentModal({ isOpen, onClose }: RecordPaymentModalProps)
 
   const scopedJobs = useMemo<Job[]>(() => {
     if (!selectedCustomer || !scopeRange) return [];
-    return jobs.filter(j => j.customerId === selectedCustomer.id && isDateInRange(j.date, scopeRange.from, scopeRange.to));
-  }, [selectedCustomer, jobs, scopeRange]);
+    return resolvedJobs.filter(j => j.customerId === selectedCustomer.id && isDateInRange(j.date, scopeRange.from, scopeRange.to));
+  }, [selectedCustomer, resolvedJobs, scopeRange]);
 
   const scopedPendingAmount = useMemo(
     () => scopedJobs.reduce((s, j) => s + Math.max(0, getJobFinalBillValue(j) - getJobPaidAmount(j)), 0),
     [scopedJobs]
   );
 
+  // Settling every due is inherently unscoped, so ticking the box drops any scope the user
+  // had picked. That used to happen silently and the range was lost without a trace.
+  const [scopeClearedBySettle, setScopeClearedBySettle] = useState(false);
+  // Read through a ref: adding paymentScope to the deps below would re-run this effect on
+  // every scope change and force it straight back to manual.
+  const paymentScopeRef = useRef(paymentScope);
+  paymentScopeRef.current = paymentScope;
+
   useEffect(() => {
     if (isSettled && selectedCustomer) {
       setAmount(String(customerBalance.balance));
+      if (paymentScopeRef.current !== 'manual') setScopeClearedBySettle(true);
       setPaymentScope('manual');
     }
+    if (!isSettled) setScopeClearedBySettle(false);
   }, [isSettled, selectedCustomer, customerBalance.balance]);
 
   useEffect(() => {
@@ -120,7 +166,31 @@ export function RecordPaymentModal({ isOpen, onClose }: RecordPaymentModalProps)
     setRangeFrom(''); setRangeTo(today);
     setNotes('');
     setIsSettled(false);
+    setScopeClearedBySettle(false);
   };
+
+  // Seed on the closed→open transition only, reading through a ref: callers pass an object
+  // literal, so keying the effect on `prefill` would re-seed on every parent render and
+  // stamp over whatever the user had typed.
+  const prefillRef = useRef(prefill);
+  prefillRef.current = prefill;
+  const wasOpenRef = useRef(false);
+
+  useEffect(() => {
+    const p = prefillRef.current;
+    if (isOpen && !wasOpenRef.current && p) {
+      if (p.customer !== undefined) setSelectedCustomer(p.customer);
+      if (p.scope) setPaymentScope(p.scope);
+      if (p.month) setSelectedMonth(p.month);
+      if (p.rangeFrom !== undefined) setRangeFrom(p.rangeFrom);
+      if (p.rangeTo !== undefined) setRangeTo(p.rangeTo);
+      // A scoped prefill is immediately recomputed from the jobs in scope by the effect
+      // above; this only survives for manual scope.
+      if (p.amount !== undefined && p.amount > 0) setAmount(String(p.amount));
+      if (p.notes !== undefined) setNotes(p.notes);
+    }
+    wasOpenRef.current = isOpen;
+  }, [isOpen]);
 
   const handleClose = () => { resetForm(); onClose(); };
 
@@ -161,13 +231,18 @@ export function RecordPaymentModal({ isOpen, onClose }: RecordPaymentModalProps)
       if (totalAmount < requiredScopedAmount)      { toast.error('Error', 'Amount must cover full scope balance'); return; }
     }
 
-    try {
-      const modeMap: Record<Exclude<PaymentMode, 'mixed'>, 'Cash' | 'UPI' | 'Bank' | 'Cheque'> = {
-        cash: 'Cash', upi: 'UPI', bank: 'Bank', cheque: 'Cheque',
-      };
+    // No scope means the money is attributed to the payment date, so it lands in whichever
+    // month it was collected rather than the month of the work it settles.
+    if (paymentScope === 'manual' && !isSettled) {
+      const proceed = window.confirm(
+        `This payment has no work period attached.\n\nIt will be counted against ${paymentDate} — the day it was collected — not against the month or date range of the work it pays for. Invoices for other periods will not see it.\n\nRecord it anyway?`
+      );
+      if (!proceed) return;
+    }
 
+    try {
       let finalMode: 'Cash' | 'UPI' | 'Bank' | 'Cheque' | 'Mixed' =
-        paymentMode === 'mixed' ? 'Mixed' : modeMap[paymentMode];
+        paymentMode === 'mixed' ? 'Mixed' : SINGLE_MODE_LABELS[paymentMode];
 
       let breakdown: Record<string, number> | undefined;
       if (useBreakdown) {
@@ -192,7 +267,7 @@ export function RecordPaymentModal({ isOpen, onClose }: RecordPaymentModalProps)
       }
 
       const paymentCount = payments.filter(p => p.date === paymentDate && p.customerId === selectedCustomer.id).length;
-      const customerJobs = jobs.filter((j) => j.customerId === selectedCustomer.id);
+      const customerJobs = resolvedJobs.filter((j) => j.customerId === selectedCustomer.id);
       const customerOutstandingTotal = customerJobs.reduce(
         (sum, job) => sum + getOutstandingForJob(job),
         0
@@ -213,9 +288,11 @@ export function RecordPaymentModal({ isOpen, onClose }: RecordPaymentModalProps)
         breakdown,
         date: paymentDate,
         referenceNumber: generateMeaningfulPaymentId(selectedCustomer, paymentDate, paymentCount + 1),
-        paymentForMonth: paymentScope === 'month' ? selectedMonth : undefined,
-        paymentForFromDate: paymentScope === 'week' || paymentScope === 'range' ? scopeRange?.from : undefined,
-        paymentForDate:     paymentScope === 'week' || paymentScope === 'range' ? scopeRange?.to  : undefined,
+        ...buildPaymentScopeFields(paymentScope, {
+          month: selectedMonth,
+          from: scopeRange?.from,
+          to: scopeRange?.to,
+        }),
         notes: notes || undefined,
       };
 
@@ -245,6 +322,7 @@ export function RecordPaymentModal({ isOpen, onClose }: RecordPaymentModalProps)
             getLabel={c => c.shortCode ? `${c.name} (${c.shortCode})` : c.name}
             getKey={c => String(c.id)}
             placeholder="Select customer..."
+            disabled={lockCustomer}
           />
         </div>
 
@@ -283,6 +361,13 @@ export function RecordPaymentModal({ isOpen, onClose }: RecordPaymentModalProps)
           />
           Mark as fully settled
         </label>
+
+        {scopeClearedBySettle && (
+          <p className="rpm-scope-hint">
+            Settling all dues covers every period, so the scope you selected was cleared.
+            Untick this box to record against a single month or date range instead.
+          </p>
+        )}
 
         {/* Payment scope (only when not settled) */}
         {!isSettled && (

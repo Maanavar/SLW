@@ -4,7 +4,8 @@ import { useToast } from '@/hooks/useToast';
 import { Modal } from '@/components/ui/Modal';
 import { formatCurrency } from '@/lib/currencyUtils';
 import { getPaymentDisplayId } from '@/lib/paymentUtils';
-import { getLocalDateString } from '@/lib/dateUtils';
+import { getPaymentAccountingRange } from '@/lib/customerBalanceUtils';
+import { formatDate, getLocalDateString } from '@/lib/dateUtils';
 import type { Payment } from '@/types';
 import './PaymentEditModal.css';
 
@@ -50,6 +51,18 @@ export function PaymentEditModal({
     }
   }, [payment, isOpen]);
 
+  const effectivePeriodHint = (() => {
+    const { from, to } = getPaymentAccountingRange({
+      date: paymentDate || today,
+      paymentForMonth: paymentForMonth || null,
+      paymentForDate: paymentForDate || null,
+      paymentForFromDate: paymentForFromDate || null,
+    });
+    return from === to
+      ? `currently counted on ${formatDate(from)}.`
+      : `currently counted across ${formatDate(from)} – ${formatDate(to)}.`;
+  })();
+
   const handleSave = async () => {
     if (!payment) return;
 
@@ -70,9 +83,11 @@ export function PaymentEditModal({
         date: paymentDate,
         paymentMode,
         notes: notes || undefined,
-        paymentForMonth: paymentForMonth || undefined,
-        paymentForFromDate: paymentForFromDate || undefined,
-        paymentForDate: paymentForDate || undefined,
+        // null, not undefined — undefined is dropped from the request body and the
+        // backend keeps the old scope, making a wrong period impossible to remove.
+        paymentForMonth: paymentForMonth || null,
+        paymentForFromDate: paymentForFromDate || null,
+        paymentForDate: paymentForDate || null,
       });
       toast.success('Success', 'Payment updated successfully');
       onClose();
@@ -176,7 +191,10 @@ export function PaymentEditModal({
 
         <div className="form-group">
           <label className="form-label">Payment Scope (Optional)</label>
-          <p className="form-hint">Leave blank if this payment has no specific scope</p>
+          <p className="form-hint">
+            The work period this payment settles. Leave all three blank and it counts against
+            the payment date instead — {effectivePeriodHint}
+          </p>
 
           <div className="form-group">
             <label className="form-label" htmlFor="edit-month">

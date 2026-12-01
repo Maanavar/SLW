@@ -421,6 +421,13 @@ html[data-theme='dark'] .edit-payment-seg.active {
   color: #fff;
 }
 
+.edit-paid-note {
+  margin: 5px 0 0;
+  font-size: 11px;
+  line-height: 1.45;
+  color: var(--text-muted);
+}
+
 /* ── Inputs ─────────────────────────────────────────────────── */
 .edit-input,
 .edit-select,

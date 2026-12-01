@@ -79,7 +79,9 @@ describe('financeUtils', () => {
     expect(metrics.totalReceived).toBe(400);
     expect(metrics.totalOutstanding).toBe(700);
     expect(metrics.collectionRate).toBeCloseTo(36.36, 2);
-    expect(metrics.averagePaymentDays).toBe(0);
+    // Work on 1 May, cash on 2 May. This used to report 0 days: the voucher carried no
+    // "From JobCard" note, so it matched no card and was left out of the average entirely.
+    expect(metrics.averagePaymentDays).toBe(1);
   });
 
   it('calculates commission due/paid/outstanding values', () => {

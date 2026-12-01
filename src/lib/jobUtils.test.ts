@@ -49,12 +49,12 @@ describe('jobUtils', () => {
     expect(getJobNetValue(agentJob)).toBe(180);
   });
 
-  it('prevents double-counting when both job-paid and payment vouchers exist', () => {
+  it('adds vouchers to card settlements instead of taking the larger', () => {
     const jobs: Job[] = [
-      createJob({ id: 1, customerId: 1, amount: 1000, commissionAmount: 100, paidAmount: 900 }),
+      createJob({ id: 1, customerId: 1, amount: 1000, commissionAmount: 100, paidAmount: 400 }),
     ];
-    // Voucher exists — use payment table as authoritative source
-    const payments = [{ customerId: 1, amount: 900 }];
+    // 400 settled on the card + a 500 voucher = 900 of the 1100 bill collected.
+    const payments = [{ customerId: 1, amount: 500 }];
     expect(calculateCustomerBalance(jobs, payments, 1, 0)).toBe(200);
   });
 
@@ -74,12 +74,12 @@ describe('jobUtils', () => {
     expect(calculateCustomerBalance(jobs, payments, 1, 0)).toBe(0);
   });
 
-  it('uses payment vouchers when they are higher than job-card paid amounts', () => {
+  it('never reports a negative balance when collections exceed the bill', () => {
     const jobs: Job[] = [
       createJob({ id: 1, customerId: 1, amount: 1000, commissionAmount: 0, paidAmount: 600 }),
     ];
     const payments = [{ customerId: 1, amount: 700 }];
-    expect(calculateCustomerBalance(jobs, payments, 1, 0)).toBe(300);
+    expect(calculateCustomerBalance(jobs, payments, 1, 0)).toBe(0);
   });
 
   it('keeps linked settlement vouchers balanced with prior job-paid amounts', () => {
@@ -97,10 +97,12 @@ describe('jobUtils', () => {
     expect(calculateCustomerBalance(jobs, payments, 1, 0)).toBe(0);
   });
 
-  it('matches WP balance when vouchers are lower than job-card paid totals', () => {
+  it('matches WP balance from card settlements plus vouchers', () => {
     const jobs: Job[] = [
-      createJob({ id: 1, customerId: 1, amount: 24400, paidAmount: 24400 }),
-      createJob({ id: 2, customerId: 1, amount: 9700, paidAmount: 0 }),
+      // April collected on the cards; May collected by voucher.
+      createJob({ id: 1, customerId: 1, amount: 10150, paidAmount: 10150 }),
+      createJob({ id: 2, customerId: 1, amount: 14250, paidAmount: 0 }),
+      createJob({ id: 3, customerId: 1, amount: 9700, paidAmount: 0 }),
     ];
     const payments = [{ customerId: 1, amount: 14250 }];
 

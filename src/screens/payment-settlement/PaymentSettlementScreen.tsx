@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useState } from 'react';
 import { useSearchParams } from 'react-router-dom';
 import { useDataStore } from '@/stores/dataStore';
+import { useResolvedJobs } from '@/hooks/useResolvedJobs';
 import { useCustomersQuery } from '@/hooks/useCustomersQuery';
 import { useToast } from '@/hooks/useToast';
 import { SearchableSelect } from '@/components/ui/SearchableSelect';
@@ -32,11 +33,12 @@ import {
   type SortOrder,
 } from '@/screens/finance/financeHelpers';
 import type { Job, Payment } from '@/types';
+import { RMP_HANDLERS, type RmpHandler } from '@/constants/domain';
 import './PaymentSettlementScreen.css';
 import '../FinanceReports.css';
 
 type WorkFlowFilter = 'all' | 'slw_work' | 'agent_work';
-type HandlerFilter = 'all' | 'bhai' | 'raja';
+type HandlerFilter = 'all' | Lowercase<RmpHandler>;
 
 type SettlementSortKey =
   | 'date'
@@ -146,7 +148,8 @@ function getJobDateRange(jobs: Job[]): { from: string; to: string } {
 }
 
 export function PaymentSettlementScreen() {
-  const { jobs, payments, getCustomer, addPayment, ensureRangeLoaded } = useDataStore();
+  const { payments, getCustomer, addPayment, ensureRangeLoaded } = useDataStore();
+  const jobs = useResolvedJobs();
   const { data: customers = [] } = useCustomersQuery();
   const toast = useToast();
   const today = getLocalDateString(new Date());
@@ -242,7 +245,7 @@ export function PaymentSettlementScreen() {
         ),
       ];
       const handler = handlerTokens
-        .map((token) => (token === 'bhai' ? 'Bhai' : token === 'raja' ? 'Raja' : token))
+        .map((token) => RMP_HANDLERS.find((name) => name.toLowerCase() === token) ?? token)
         .join(' / ') || '-';
       const billNo = uniqueJoin(group.jobs.map((job) => job.billNo || ''));
       const dcNo = uniqueJoin(group.jobs.map((job) => job.dcNo || ''));
@@ -527,8 +530,10 @@ export function PaymentSettlementScreen() {
   ];
   const handlerFilterOptions: Array<{ value: HandlerFilter; label: string }> = [
     { value: 'all', label: 'All' },
-    { value: 'bhai', label: 'Bhai' },
-    { value: 'raja', label: 'Raja' },
+    ...RMP_HANDLERS.map((name) => ({
+      value: name.toLowerCase() as HandlerFilter,
+      label: name,
+    })),
   ];
 
   const selectedRow = useMemo(

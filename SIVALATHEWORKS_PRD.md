@@ -115,7 +115,7 @@
 | dcDate | date | DC date |
 | vehicleNo | string | Vehicle number (for RMP/Mahalingam) |
 | dcApprovedWithout | boolean | DC waived flag |
-| rmpHandler | enum | Bhai \| Raja (RMP customers only) |
+| rmpHandler | enum | Bhai \| Raja \| Boopathy (RMP customers only) |
 | workMode | enum | Workshop \| Spot |
 | notes | string | Optional |
 
@@ -219,7 +219,7 @@
 - DC approval toggle = DC was waived for that card
 
 ### RMP (Ramani Motors / RMP Customers)
-- Special field: **RMP Handler** — "Bhai" or "Raja"
+- Special field: **RMP Handler** — "Bhai", "Raja" or "Boopathy"
 - Maps to named commission workers automatically
 - Vehicle No. always shown
 
@@ -321,7 +321,7 @@ Average Net Profit = (Total Revenue − Total Commission) / Total Job Cards
 | DC Date | Date | requiresDc customers |
 | Vehicle No. | Text | requiresDc (not Wagen Autos) |
 | DC Approved Without | Toggle | requiresDc customers |
-| RMP Handler | Bhai \| Raja | RMP customers |
+| RMP Handler | Bhai \| Raja \| Boopathy | RMP customers |
 | Work Mode | Workshop \| Spot | Always |
 | Payment Mode | Cash \| UPI \| Bank \| Cheque | Always |
 | Paid Amount | Number (optional) | Always |

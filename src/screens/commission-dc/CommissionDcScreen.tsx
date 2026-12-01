@@ -19,6 +19,7 @@ import {
   isAgentWorkJob,
 } from '@/lib/jobUtils';
 import type { CommissionWorker, Job } from '@/types';
+import { RMP_HANDLERS } from '@/constants/domain';
 import './CommissionDcScreen.css';
 
 // ─── Types ────────────────────────────────────────────────────────────────────
@@ -295,9 +296,7 @@ export function CommissionDcScreen() {
     if (workerCustomerFilter === 'rmp') rows = rows.filter((r) => rmpCustomer && r.customerId === rmpCustomer.id);
     if (workerPeriodRange.start) rows = rows.filter((r) => r.date >= workerPeriodRange.start!);
     if (workerPeriodRange.end) rows = rows.filter((r) => r.date <= workerPeriodRange.end!);
-    if (workerFilter === 'bhai') rows = rows.filter((r) => r.workerName.toLowerCase().includes('bhai'));
-    if (workerFilter === 'raja') rows = rows.filter((r) => r.workerName.toLowerCase().includes('raja'));
-    if (workerFilter === 'palanisamy') rows = rows.filter((r) => r.workerName.toLowerCase().includes('palanisamy'));
+    if (workerFilter !== 'all') rows = rows.filter((r) => r.workerName.toLowerCase().includes(workerFilter));
     if (workerOnlyPending) rows = rows.filter((r) => r.workerOutstanding > 0);
     return rows;
   }, [
@@ -726,9 +725,11 @@ export function CommissionDcScreen() {
                 title="Filter by worker"
               >
                 <option value="all">All</option>
-                <option value="bhai">Bhai</option>
-                <option value="raja">Raja</option>
-                <option value="palanisamy">Palanisamy</option>
+                {[...RMP_HANDLERS, 'Palanisamy'].map((name) => (
+                  <option key={name} value={name.toLowerCase()}>
+                    {name}
+                  </option>
+                ))}
               </select>
             </div>
 

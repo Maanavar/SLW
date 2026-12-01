@@ -128,7 +128,7 @@ describe('invoice payment attribution (monthly customers)', () => {
 });
 
 describe('reportUtils', () => {
-  it('keeps only residual job-paid entries beyond customer vouchers', () => {
+  it('reports vouchers and card settlements as separate collections', () => {
     const jobs: Job[] = [
       createJob({ id: 1, customerId: 1, date: '2026-05-05', jobCardId: 'JC-1', paidAmount: 300 }),
       createJob({ id: 2, customerId: 1, date: '2026-05-06', jobCardId: 'JC-2', paidAmount: 200 }),
@@ -136,36 +136,23 @@ describe('reportUtils', () => {
     ];
 
     const payments: Payment[] = [
-      createPayment({
-        id: 10,
-        customerId: 1,
-        date: '2026-05-05',
-        amount: 300,
-        notes: 'From JobCard JC-1',
-      }),
-      createPayment({
-        id: 11,
-        customerId: 1,
-        date: '2026-05-07',
-        amount: 150,
-      }),
+      createPayment({ id: 10, customerId: 1, date: '2026-05-05', amount: 300 }),
+      createPayment({ id: 11, customerId: 1, date: '2026-05-07', amount: 150 }),
     ];
 
     const events = getPaymentEventsInRange(jobs, payments, '2026-05-01', '2026-05-31');
 
-    // Vouchers always included
     expect(events.map((e) => e.id)).toContain('payment:10');
     expect(events.map((e) => e.id)).toContain('payment:11');
-    // Customer 1 has vouchers totaling 450 and job-card paid totaling 500.
-    // Keep only the 50 residual so payment + job-paid events do not double-count.
-    expect(events.map((e) => e.id)).not.toContain('job:JC-1');
-    expect(events.find((event) => event.id === 'job:JC-2')?.amount).toBe(50);
-    // Customer 2 has no vouchers — job-paid entry included as fallback
+    // Recording a voucher no longer stamps job.paidAmount, so each card settlement
+    // is money the vouchers do not already account for and is reported in full.
+    expect(events.find((event) => event.id === 'job:JC-1')?.amount).toBe(300);
+    expect(events.find((event) => event.id === 'job:JC-2')?.amount).toBe(200);
     expect(events.map((e) => e.id)).toContain('job:JC-3');
-    expect(events.reduce((sum, event) => sum + event.amount, 0)).toBe(900);
+    expect(events.reduce((sum, event) => sum + event.amount, 0)).toBe(1350);
   });
 
-  it('keeps residual job-paid amount when a settlement voucher links to the same card', () => {
+  it('reports a card settlement in full alongside a voucher linked to that card', () => {
     const jobs: Job[] = [
       createJob({
         id: 1,
@@ -189,11 +176,11 @@ describe('reportUtils', () => {
     const events = getPaymentEventsInRange(jobs, payments, '2026-05-01', '2026-05-31');
 
     expect(events.find((event) => event.id === 'payment:20')?.amount).toBe(700);
-    expect(events.find((event) => event.id === 'job:JC-1')?.amount).toBe(300);
-    expect(events.reduce((sum, event) => sum + event.amount, 0)).toBe(1000);
+    expect(events.find((event) => event.id === 'job:JC-1')?.amount).toBe(1000);
+    expect(events.reduce((sum, event) => sum + event.amount, 0)).toBe(1700);
   });
 
-  it('calculates monthly balances using max(job-paid, payment-paid) and payment period fields', () => {
+  it('calculates monthly balances from card settlements plus vouchers and period fields', () => {
     const jobs: Job[] = [
       createJob({
         id: 1,
@@ -237,11 +224,12 @@ describe('reportUtils', () => {
     const jul = balances.find((m) => m.monthKey === '2026-07');
     const apr = balances.find((m) => m.monthKey === '2026-04');
 
+    // 1100 billed less 400 settled on the cards and a 300 voucher.
     expect(may).toMatchObject({
       totalNet: 1100,
       paidFromJobs: 400,
       paidFromPayments: 300,
-      balance: 700,
+      balance: 400,
     });
     expect(jun).toMatchObject({
       totalNet: 550,

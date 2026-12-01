@@ -11,6 +11,7 @@
   Job,
   MonthLockStateResponse,
   Payment,
+  TdsRemittance,
   WorkType,
 } from '@/types';
 import ENV from './envConfig';
@@ -380,6 +381,22 @@ export const apiClient = {
     }),
   deleteCommissionPayment: (id: number) =>
     request<void>(`/commission-payments/${id}`, {
+      method: 'DELETE',
+    }),
+
+  getTdsRemittances: () => request<TdsRemittance[]>('/tds-remittances'),
+  createTdsRemittance: (payload: Omit<TdsRemittance, 'id' | 'createdAt'>) =>
+    request<TdsRemittance>('/tds-remittances', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+  updateTdsRemittance: (id: number, payload: Partial<TdsRemittance>) =>
+    request<TdsRemittance>(`/tds-remittances/${id}`, {
+      method: 'PUT',
+      body: JSON.stringify(payload),
+    }),
+  deleteTdsRemittance: (id: number) =>
+    request<void>(`/tds-remittances/${id}`, {
       method: 'DELETE',
     }),
 

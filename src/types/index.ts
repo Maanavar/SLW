@@ -56,7 +56,6 @@ export interface Job {
   quantity: number;
   amount: number;
   commissionAmount: number;
-  netAmount?: number;
   date: string;
   paymentStatus?: PaymentStatus;
   paymentMode?: string;
@@ -104,9 +103,11 @@ export interface Payment {
   paymentMode: PaymentMode;
   breakdown?: PaymentBreakdown;
   referenceNumber?: string;
-  paymentForMonth?: string;
-  paymentForDate?: string;
-  paymentForFromDate?: string;
+  // Nullable so an update can *clear* a wrong scope: `undefined` is dropped by
+  // JSON.stringify and the backend then leaves the stored value untouched.
+  paymentForMonth?: string | null;
+  paymentForDate?: string | null;
+  paymentForFromDate?: string | null;
   notes?: string;
   createdAt?: string;
 }
@@ -194,6 +195,25 @@ export interface CommissionWorker {
   shareValue: number; // if percentage: 0-100, if fixed: fixed rupee amount
   isActive: boolean;
   isAgent?: boolean; // true = external agent (commission is income), false/undefined = worker (commission is expense)
+  createdAt?: string;
+}
+
+/**
+ * A deposit of TDS previously withheld from agent payouts.
+ *
+ * Job rows record the deduction; these record the payment that discharges it. Both are
+ * needed — with only the deduction side the liability grows forever and never clears.
+ */
+export interface TdsRemittance {
+  id: number;
+  amount: number;
+  /** Date the deposit was actually made. */
+  date: string;
+  /** Deduction period this deposit covers. */
+  periodFrom: string;
+  periodTo: string;
+  challanNumber?: string | null;
+  notes?: string | null;
   createdAt?: string;
 }
 

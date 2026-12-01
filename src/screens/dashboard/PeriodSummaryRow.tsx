@@ -1,8 +1,11 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import { Icon } from '@/components/ui/Icon';
 import { useDataStore } from '@/stores/dataStore';
+import { useResolvedJobs } from '@/hooks/useResolvedJobs';
 import { formatCurrency } from '@/lib/currencyUtils';
 import { getJobsInRange, groupJobsByCard } from '@/lib/reportUtils';
+import { buildCollectionRecords, type CollectionRecord } from '@/lib/customerBalanceUtils';
+import { splitCollectionsByMode } from '@/lib/financeUtils';
 import { getJobFinalBillValue, getJobCardPaymentSummary, getJobWorkerCommissionExpense, getJobPaidAmount, isAgentWorkJob, getJobAgentCommissionIncome } from '@/lib/jobUtils';
 import { getLocalDateString, getTenDayRange, getWeekStartDate } from '@/lib/dateUtils';
 
@@ -184,7 +187,10 @@ function Sparkline({ values, higherIsBetter }: { values: number[]; higherIsBette
   );
 }
 
-function getPeriodStats(jobsInPeriod: ReturnType<typeof getJobsInRange>): PeriodStats {
+function getPeriodStats(
+  jobsInPeriod: ReturnType<typeof getJobsInRange>,
+  collectionsInPeriod: CollectionRecord[]
+): PeriodStats {
   const jobCards = groupJobsByCard(jobsInPeriod).length;
   const lineItems = jobsInPeriod.length;
 
@@ -195,22 +201,17 @@ function getPeriodStats(jobsInPeriod: ReturnType<typeof getJobsInRange>): Period
     return sum + (Number(job.amount) || 0);
   }, 0);
 
-  // Received and breakdown are scoped to the jobs in the period so "Received"
-  // always corresponds to this period's jobs — not payments recorded on this date
-  // for older jobs.
-  const receivedBreakdown: PaymentBreakdown = { cash: 0, upi: 0, bank: 0, cheque: 0 };
-  jobsInPeriod.forEach((job) => {
-    const paid = getJobPaidAmount(job);
-    if (paid <= 0) return;
-    const mode = (job.paymentMode as string) || 'Cash';
-    if (mode === 'UPI') receivedBreakdown.upi += paid;
-    else if (mode === 'Bank') receivedBreakdown.bank += paid;
-    else if (mode === 'Cheque') receivedBreakdown.cheque += paid;
-    else receivedBreakdown.cash += paid;
-  });
-
-  const received = receivedBreakdown.cash + receivedBreakdown.upi + receivedBreakdown.bank + receivedBreakdown.cheque;
+  // Received is scoped to the jobs in the period so it always corresponds to this
+  // period's work — not payments recorded on this date for older jobs.
+  const received = jobsInPeriod.reduce(
+    (sum, job) => sum + Math.min(getJobFinalBillValue(job), getJobPaidAmount(job)),
+    0
+  );
   const outstanding = Math.max(0, totalRevenue - received);
+
+  // Mode comes from the collection records, not from job.paymentMode: a UPI voucher
+  // settling a card whose job row happens to say "Cash" is UPI money.
+  const receivedBreakdown = splitCollectionsByMode(collectionsInPeriod);
 
   const grouped = groupJobsByCard(jobsInPeriod);
   const paidCards = grouped.filter(group => {
@@ -222,7 +223,22 @@ function getPeriodStats(jobsInPeriod: ReturnType<typeof getJobsInRange>): Period
 }
 
 export function PeriodSummaryRow({ onRangeChange }: PeriodSummaryRowProps) {
-  const { jobs } = useDataStore();
+  const jobs = useResolvedJobs();
+  // Raw rows: buildCollectionRecords reconciles cards against vouchers itself, so handing
+  // it the resolved list would count voucher money twice.
+  const rawJobs = useDataStore((state) => state.jobs);
+  const payments = useDataStore((state) => state.payments);
+  const collectionRecords = useMemo(
+    () => buildCollectionRecords(rawJobs, payments),
+    [rawJobs, payments]
+  );
+  const collectionsIn = useMemo(
+    () => (range: DateRange) =>
+      collectionRecords.filter(
+        (record) => record.creditDate >= range.from && record.creditDate <= range.to
+      ),
+    [collectionRecords]
+  );
   const [activePeriod, setActivePeriod] = useState<ActivePeriod>('today');
   const [dayOffset, setDayOffset] = useState(0);
   const [tenDayOffset, setTenDayOffset] = useState(0);
@@ -292,33 +308,33 @@ export function PeriodSummaryRow({ onRangeChange }: PeriodSummaryRowProps) {
   }, [customFrom, customTo, baseToday]);
 
   const todayStats = useMemo(() => {
-    return getPeriodStats(getJobsInRange(jobs, dayRange.from, dayRange.to));
-  }, [jobs, dayRange]);
+    return getPeriodStats(getJobsInRange(jobs, dayRange.from, dayRange.to), collectionsIn(dayRange));
+  }, [jobs, dayRange, collectionsIn]);
 
   const weekStats = useMemo(() => {
-    return getPeriodStats(getJobsInRange(jobs, weekRange.from, weekRange.to));
-  }, [jobs, weekRange]);
+    return getPeriodStats(getJobsInRange(jobs, weekRange.from, weekRange.to), collectionsIn(weekRange));
+  }, [jobs, weekRange, collectionsIn]);
 
   const tenDayStats = useMemo(() => {
-    return getPeriodStats(getJobsInRange(jobs, tenDayRange.from, tenDayRange.to));
-  }, [jobs, tenDayRange]);
+    return getPeriodStats(getJobsInRange(jobs, tenDayRange.from, tenDayRange.to), collectionsIn(tenDayRange));
+  }, [jobs, tenDayRange, collectionsIn]);
 
   const monthStats = useMemo(() => {
-    return getPeriodStats(getJobsInRange(jobs, monthRange.from, monthRange.to));
-  }, [jobs, monthRange]);
+    return getPeriodStats(getJobsInRange(jobs, monthRange.from, monthRange.to), collectionsIn(monthRange));
+  }, [jobs, monthRange, collectionsIn]);
 
   const quarterStats = useMemo(() => {
-    return getPeriodStats(getJobsInRange(jobs, quarterRange.from, quarterRange.to));
-  }, [jobs, quarterRange]);
+    return getPeriodStats(getJobsInRange(jobs, quarterRange.from, quarterRange.to), collectionsIn(quarterRange));
+  }, [jobs, quarterRange, collectionsIn]);
 
   const yearStats = useMemo(() => {
-    return getPeriodStats(getJobsInRange(jobs, yearRange.from, yearRange.to));
-  }, [jobs, yearRange]);
+    return getPeriodStats(getJobsInRange(jobs, yearRange.from, yearRange.to), collectionsIn(yearRange));
+  }, [jobs, yearRange, collectionsIn]);
 
   const customStats = useMemo(() => {
     if (activePeriod !== 'custom') return ZERO_STATS;
-    return getPeriodStats(getJobsInRange(jobs, customRange.from, customRange.to));
-  }, [activePeriod, jobs, customRange]);
+    return getPeriodStats(getJobsInRange(jobs, customRange.from, customRange.to), collectionsIn(customRange));
+  }, [activePeriod, jobs, customRange, collectionsIn]);
 
   const currentRange =
     activePeriod === 'today' ? dayRange
@@ -387,8 +403,8 @@ export function PeriodSummaryRow({ onRangeChange }: PeriodSummaryRowProps) {
         to: toDateString(new Date(yBase.getFullYear(), 11, 31)),
       };
     }
-    return getPeriodStats(getJobsInRange(jobs, prevRange.from, prevRange.to));
-  }, [activePeriod, dayOffset, tenDayOffset, weekOffset, monthOffset, quarterOffset, yearOffset, jobs, baseToday]);
+    return getPeriodStats(getJobsInRange(jobs, prevRange.from, prevRange.to), collectionsIn(prevRange));
+  }, [activePeriod, dayOffset, tenDayOffset, weekOffset, monthOffset, quarterOffset, yearOffset, jobs, baseToday, collectionsIn]);
 
   const sparklineData = useMemo(() => {
     if (activePeriod === 'custom') return [];
@@ -402,9 +418,9 @@ export function PeriodSummaryRow({ onRangeChange }: PeriodSummaryRowProps) {
     return Array.from({ length: 8 }, (_, i) => {
       const offset = baseOffset + (7 - i);
       const range = getDateRangeForOffset(activePeriod, offset, baseToday);
-      return getPeriodStats(getJobsInRange(jobs, range.from, range.to));
+      return getPeriodStats(getJobsInRange(jobs, range.from, range.to), collectionsIn(range));
     });
-  }, [activePeriod, dayOffset, tenDayOffset, weekOffset, monthOffset, quarterOffset, yearOffset, jobs, baseToday]);
+  }, [activePeriod, dayOffset, tenDayOffset, weekOffset, monthOffset, quarterOffset, yearOffset, jobs, baseToday, collectionsIn]);
 
   const handlePrev = () => {
     if (activePeriod === 'today') setDayOffset((v) => v + 1);

@@ -74,7 +74,7 @@ The system is used by internal staff only (admin-role users). There is no public
       openapi/             ← OpenAPI 3 spec + Swagger UI route
 
     prisma/
-      schema.prisma        ← 12 Prisma models (see Database Models section)
+      schema.prisma        ← 13 Prisma models (see Database Models section)
 ```
 
 ---
@@ -115,6 +115,7 @@ All routes are mounted under `/api` and require `requireAuth` unless noted.
 | `expenses.ts`           | `/api/expenses`             | CRUD, recurring support                  |
 | `commissionWorkers.ts`  | `/api/commission-workers`   | CRUD for commission worker profiles      |
 | `commissionPayments.ts` | `/api/commission-payments`  | Commission payout recording              |
+| `tdsRemittances.ts`     | `/api/tds-remittances`      | TDS deposits against agent-work deductions |
 | `followups.ts`          | `/api/followups`            | Per-customer follow-up dates and notes   |
 | `monthLocks.ts`         | `/api/month-locks`          | Lock/unlock accounting months            |
 | `logs.ts`               | `/api/logs`                 | Activity log read access                 |
@@ -134,7 +135,7 @@ Customer           id, name, shortCode, type (enum), hasCommission, requiresDc,
                    notes, isActive
 WorkType           id, category, name, shortCode, defaultUnit, defaultRate, isActive
 Job                id, customerId (FK), workTypeName, quantity, amount,
-                   commissionAmount, commissionWorkerId (FK), netAmount,
+                   commissionAmount, commissionWorkerId (FK),
                    date, paymentStatus, paymentMode, paidAmount, workMode,
                    isSpotWork, jobCardId, billNo, dcNo, vehicleNo,
                    agentName, agentCommissionAmount, agentTdsAmount
@@ -143,6 +144,7 @@ Payment            id, customerId (FK), amount, date, paymentMode,
                    paymentForMonth, paymentForDate, paymentForFromDate
 CommissionWorker   id, customerId (FK), name, shareType, shareValue, isActive
 CommissionPayment  id, workerId, workerName, customerId, jobIds (JSON), amount, date
+TdsRemittance      id, amount, date, periodFrom, periodTo, challanNumber, notes
 Expense            id, category, description, amount, date,
                    isRecurring, recurringDay, notes
 ActivityLog        id, actorUserId (FK), entityType, entityId, action, message,
@@ -152,8 +154,14 @@ MonthLock          monthKey (string PK), notes, lockedByUserId, lockedByName
 SystemSetting      key (string PK), value (JSON), createdAt, updatedAt
 ```
 
-`Prisma.Decimal` values are serialized to plain `number` in JSON responses via
-`toJSON` override in `app.ts` — treat all monetary fields as `number` on the frontend.
+**`Prisma.Decimal` values arrive on the frontend as `string`, not `number`.** `app.ts`
+registers a `json replacer` that would convert them, but `JSON.stringify` calls a value's
+own `toJSON` first, and `Decimal.toJSON()` already returned a string by the time the
+replacer sees it. Verified against a live response: `{"amount":"1250.5"}`.
+
+So every monetary field is typed `number` but may hold a string at runtime. Always coerce
+with `Number(value) || 0` — never `typeof value === 'number'`, and never arithmetic on the
+raw field (`"5" + 1` is `"51"`). `formatCurrency` accepts `number | string` and coerces.
 
 ---
 
@@ -202,6 +210,85 @@ SystemSetting      key (string PK), value (JSON), createdAt, updatedAt
 
 ---
 
+## Payments and balances (important domain knowledge)
+
+Money reaches a job through two independent records, and they **add up**:
+
+1. **Payment vouchers** (`Payment` rows) — recorded on the Payments/Settlement screens.
+2. **Card settlements** (`Job.paidAmount`) — entered directly on the job card.
+
+Recording a voucher does **not** write `Job.paidAmount`. That means the raw column holds
+card settlements only, and reading it directly makes voucher payments look unpaid.
+
+- **Displaying paid / pending / payment status?** Read jobs via `useResolvedJobs()`
+  (or `resolveJobPayments(jobs, payments)` outside React). This allocates vouchers onto
+  jobs within each payment's scope.
+- **Writing `paidAmount`?** Use the raw `useDataStore().jobs`. Writing a resolved value
+  back re-records money that a voucher already covers.
+- **Passing `jobs` *and* `payments` into a helper that reconciles them itself**
+  (`calculateCustomerBalance`, `calculateCustomerBalanceAmounts`,
+  `calculateVoucherAwareJobOutstanding`, `buildCollectionEvents`)? Pass **raw** jobs —
+  these add both sources internally, so resolved jobs would double-count.
+
+Never reconcile the two sources with `max()`. It looks like it prevents double-counting,
+but it silently discards the smaller source. See `PAYMENT_SYSTEM_FIX.md` for the incident.
+
+### One ledger: `buildCollectionRecords`
+
+`buildCollectionRecords(jobs, payments)` in `customerBalanceUtils.ts` is the **only** place
+the two sources are reconciled. It returns one record per settled piece of money, tied to
+the job it cleared. Everything else — balances, ageing, collections, mode splits, monthly
+figures — derives from it. Do not write a new way to total up collections; derive it here.
+
+Each record carries **two dates**, and picking the wrong one is the single easiest way to
+reintroduce a divergence:
+
+| Field | Meaning | Use when |
+|-------|---------|----------|
+| `creditDate` | date of the work the money settles | the figure sits next to **revenue** — outstanding, balances, ageing, collection rate, invoices |
+| `receivedDate` | day the cash physically arrived | **cash-flow** reporting only |
+
+`outstanding = revenue - received` is only coherent when both sides are measured over the
+same work. Filing collections by `receivedDate` beside revenue by job date is what let a
+voucher scoped to May report June as 167% collected with nothing outstanding.
+
+`buildCollectionEvents(jobs, payments, range, basis)` in `financeUtils.ts` is the reporting
+wrapper; `basis` defaults to `'credit'` and should stay that way unless you are genuinely
+reporting cash movement.
+
+### Other invariants
+
+- **Bill the customer with `getJobFinalBillValue`.** `getJobNetValue + commission` is the
+  *P&L split*, not the receivable — on agent work SLW bills the full job amount but keeps
+  only the commission, so the two differ by an order of magnitude.
+- **Do not floor balances at zero.** A customer who has overpaid is in credit, and flooring
+  hides it and breaks period-to-period carry-forward.
+- **Pass `advanceBalance`** to `calculateCustomerBalance` alongside `openingBalance`.
+  Omitting either makes one screen disagree with the next.
+- **Read the payment mode off the collection record**, never off `job.paymentMode` — that
+  column describes how a *card* was settled, not how a voucher arrived.
+
+## TDS on agent work (important domain knowledge)
+
+On agent work SLW bills the customer the full job amount, pays the agent
+`amount − agentCommissionAmount − agentTdsAmount`, and keeps both the commission and the
+TDS. The commission is income. **The TDS is not** — it is cash held on behalf of the
+government, and it sits in the bank looking exactly like profit until it is deposited.
+
+- `Job.agentTdsAmount` records the **deduction**.
+- `TdsRemittance` records the **deposit** that discharges it.
+- `calculateTdsPosition()` in `src/lib/tdsUtils.ts` is `withheld − remitted`. Both sides are
+  required: with only the deduction the liability grows forever and never clears.
+- Remittances are matched on their **deposit date**, not the period they cover — the cash
+  leaves the business when it is paid.
+- `getUnremittedTdsMonths()` applies deposits oldest-month-first and flags anything past the
+  statutory deadline (the 7th of the month after deduction).
+
+Never treat TDS as income. `getJobNetValue` and `calculateRevenueMetrics.grossProfit`
+both exclude it, and `RevenueMetrics.agentTds` exists so the P&L still foots.
+
+---
+
 ## Month locking
 
 - `MonthLock` records lock a specific `monthKey` (e.g. `"2024-03"`) from further edits.
@@ -227,7 +314,7 @@ SystemSetting      key (string PK), value (JSON), createdAt, updatedAt
 ### Prisma
 
 - All Prisma queries go in service functions, not routes.
-- Monetary fields use `Prisma.Decimal` in the schema. They serialize to `number` via the `toJSON` override — handle them as `number` everywhere outside the ORM.
+- Monetary fields use `Prisma.Decimal` in the schema. They reach the frontend as **strings** (see Database Models above) — coerce with `Number(...)` before any arithmetic or comparison.
 - Use `prisma.$transaction` for operations that must be atomic.
 
 ### Naming

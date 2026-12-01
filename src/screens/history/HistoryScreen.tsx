@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { useNavigate, useSearchParams } from 'react-router-dom';
 import { useDataStore } from '@/stores/dataStore';
+import { useResolvedJobs } from '@/hooks/useResolvedJobs';
 import { useToast } from '@/hooks/useToast';
 import { JobCardDetailsModal } from '@/components/job-card/JobCardDetailsModal';
 import { JobCardEditOverlay } from '@/components/job-card/JobCardEditOverlay';
@@ -57,13 +58,13 @@ export function HistoryScreen() {
   const navigate = useNavigate();
   const [searchParams] = useSearchParams();
   const {
-    jobs,
     getCustomer,
     deleteJob,
     ensureRangeLoaded,
     loadJobsBefore,
     backendConnected,
   } = useDataStore();
+  const jobs = useResolvedJobs();
   const toast = useToast();
   const today = getLocalDateString(new Date());
 

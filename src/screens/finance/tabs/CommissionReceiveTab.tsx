@@ -1,4 +1,5 @@
 import { formatCurrency } from '@/lib/currencyUtils';
+import { RMP_HANDLERS } from '@/constants/domain';
 
 interface CommissionReceiveTabProps {
   agentCards: number;
@@ -35,7 +36,7 @@ export function CommissionReceiveTab({
           <span className="fin-stat-sub">Agent flow / external DC</span>
         </div>
         <div className="fin-stat">
-          <span className="fin-stat-label">RMP No External DC - Bhai/Raja</span>
+          <span className="fin-stat-label">RMP No External DC - {RMP_HANDLERS.join(' / ')}</span>
           <span className="fin-stat-value">
             {formatCurrency(commissionReceivableBreakdown.rmpInternalBhaiRaja)}
           </span>
@@ -68,7 +69,7 @@ export function CommissionReceiveTab({
                 </td>
               </tr>
               <tr>
-                <td className="fw-600">Bhai / Raja - RMP No External DC</td>
+                <td className="fw-600">{RMP_HANDLERS.join(' / ')} - RMP No External DC</td>
                 <td className="text-right color-green">
                   {formatCurrency(commissionReceivableBreakdown.rmpInternalBhaiRaja)}
                 </td>

@@ -172,14 +172,18 @@ function getNextId(items: Array<{ id: number }>) {
   return items.length > 0 ? Math.max(...items.map((item) => item.id), 0) + 1 : 1;
 }
 
-const INITIAL_HISTORY_MONTHS = 3;
+/**
+ * Invoice previous-balance and customer-balance math subtract payments from bills across
+ * all time. A rolling window dropped old bills while keeping payments that were physically
+ * dated inside it, so `billed - paid` went negative and invoices rendered a phantom
+ * "ADVANCE / CREDIT" that no amount of deleting payments could clear. Load everything.
+ */
+const DATA_WINDOW_START = '2020-01-01';
 
 function getInitialDataWindow(): { from: string; to: string } {
-  const today = new Date();
-  const fromDate = new Date(today.getFullYear(), today.getMonth() - INITIAL_HISTORY_MONTHS, 1);
   return {
-    from: getLocalDateString(fromDate),
-    to: getLocalDateString(today),
+    from: DATA_WINDOW_START,
+    to: getLocalDateString(new Date()),
   };
 }
 
