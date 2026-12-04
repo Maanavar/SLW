@@ -55,10 +55,13 @@ export const env = {
   corsOrigin: (process.env.CORS_ORIGIN ?? 'http://localhost:5173').split(',').map((o) => o.trim()),
   adminApiKey: process.env.ADMIN_API_KEY ?? '',
   authDefaultAdminEmail: process.env.AUTH_DEFAULT_ADMIN_EMAIL ?? 'local-admin@slw.local',
-  allowLegacyApiKeyLogin: parseBoolean(process.env.AUTH_ALLOW_LEGACY_API_KEY_LOGIN, true),
+  // Off unless asked for: a shared key that logs in with no user record cannot be attributed.
+  allowLegacyApiKeyLogin: parseBoolean(process.env.AUTH_ALLOW_LEGACY_API_KEY_LOGIN, false),
   authSessionSecret: process.env.AUTH_SESSION_SECRET ?? process.env.ADMIN_API_KEY ?? '',
   authSessionHours: parseSessionHours(process.env.AUTH_SESSION_HOURS),
   backupDirectory: process.env.BACKUP_DIRECTORY ?? '../backups',
+  // Optional second location (another disk, a synced folder, a NAS share) every backup is copied to.
+  backupCopyDirectory: process.env.BACKUP_COPY_DIRECTORY?.trim() ?? '',
   backupScheduleHours: parseNonNegativeInt(
     process.env.BACKUP_SCHEDULE_HOURS,
     24,
@@ -82,3 +85,36 @@ if (!env.authSessionSecret) {
 }
 
 export const isDevelopment = env.nodeEnv !== 'production';
+
+// Values copied from .env.example / docs. Signing sessions with a published secret is the same
+// as having no secret.
+const KNOWN_EXAMPLE_SECRETS = new Set([
+  'change-this-in-production',
+  'slw-local-admin-key',
+  'change-me',
+  'change-me-in-production',
+]);
+
+if (!isDevelopment) {
+  const exampleSetting = [
+    ['AUTH_SESSION_SECRET', env.authSessionSecret],
+    ['ADMIN_API_KEY', env.adminApiKey],
+  ].find(([, value]) => KNOWN_EXAMPLE_SECRETS.has(value.trim().toLowerCase()));
+  if (exampleSetting) {
+    throw new Error(
+      `${exampleSetting[0]} is still an example value. Set a unique secret before running in production.`
+    );
+  }
+
+  // Warn rather than refuse: a working deployment should not stop booting over strength alone.
+  if (!process.env.AUTH_SESSION_SECRET) {
+    console.warn('[security] AUTH_SESSION_SECRET is not set; sessions are signed with ADMIN_API_KEY.');
+  } else if (env.authSessionSecret.length < 32) {
+    console.warn('[security] AUTH_SESSION_SECRET is shorter than 32 characters.');
+  } else if (env.authSessionSecret === env.adminApiKey) {
+    console.warn('[security] AUTH_SESSION_SECRET is identical to ADMIN_API_KEY; use separate secrets.');
+  }
+  if (env.allowLegacyApiKeyLogin) {
+    console.warn('[security] AUTH_ALLOW_LEGACY_API_KEY_LOGIN=true: the shared key can log in without a user account.');
+  }
+}

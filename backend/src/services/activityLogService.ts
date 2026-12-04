@@ -7,6 +7,8 @@ import { getAuthUser } from '../middleware/auth';
 export interface ActorContext {
   actorUserId: number | null;
   actorName: string | null;
+  /** Counter label typed at login. Recorded beside the real identity, never in place of it. */
+  operator?: string | null;
 }
 
 export function getActorFromRequest(req: Request): ActorContext {
@@ -15,6 +17,7 @@ export function getActorFromRequest(req: Request): ActorContext {
   return {
     actorUserId: authUser?.id ?? null,
     actorName: authUser?.name ?? null,
+    operator: authUser?.operator ?? null,
   };
 }
 
@@ -49,6 +52,19 @@ function toJsonValue(value: unknown): Prisma.InputJsonValue | Prisma.NullableJso
   }
 }
 
+function withOperator(metadata: unknown, operator: string | null | undefined): unknown {
+  if (!operator) {
+    return metadata;
+  }
+  if (metadata === undefined || metadata === null) {
+    return { operator };
+  }
+  if (typeof metadata === 'object' && !Array.isArray(metadata)) {
+    return { ...metadata, operator };
+  }
+  return { value: metadata, operator };
+}
+
 export async function createActivityLog(input: LogInput): Promise<void> {
   try {
     await prisma.activityLog.create({
@@ -61,7 +77,7 @@ export async function createActivityLog(input: LogInput): Promise<void> {
         message: input.message ?? null,
         before: toJsonValue(input.before),
         after: toJsonValue(input.after),
-        metadata: toJsonValue(input.metadata),
+        metadata: toJsonValue(withOperator(input.metadata, input.actor?.operator)),
       },
     });
   } catch (error) {
