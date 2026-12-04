@@ -71,7 +71,10 @@ API base URL: `http://localhost:3000/api`
 - Session transport: secure `httpOnly` cookie (`slw_session`)
 - Frontend does not need to store bearer tokens in localStorage
 - Default admin email is controlled by `AUTH_DEFAULT_ADMIN_EMAIL`
-- Legacy `ADMIN_API_KEY` direct-login fallback can be disabled with `AUTH_ALLOW_LEGACY_API_KEY_LOGIN=false`
+- The audit log records the authenticated account's name; the login form's display name is stored separately as `metadata.operator`
+- `ADMIN_API_KEY` is an account password, not a login of its own: the keyless fallback is **off** unless `AUTH_ALLOW_LEGACY_API_KEY_LOGIN=true` (it is still accepted to bootstrap a database that has no admin account)
+- Sessions are re-checked against the user row (inactive users are rejected within ~60 s); `POST /api/auth/logout-all` ends every session issued earlier
+- In production the server refuses to start with an example `AUTH_SESSION_SECRET` / `ADMIN_API_KEY`
 
 ## Admin purge safety
 

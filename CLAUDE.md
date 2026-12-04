@@ -58,9 +58,11 @@ The system is used by internal staff only (admin-role users). There is no public
     src/
       index.ts             ← server entry: port 3001, port-fallback dev mode, graceful shutdown
       app.ts               ← Express app: CORS, Helmet, cookie-parser, 2 MB JSON limit, Morgan
-      routes/              ← 13 route files (thin handlers only)
-      services/            ← 6 service files (business logic, no HTTP concerns)
-      domain/              ← shared types, enums, Zod schemas for domain objects
+      routes/              ← route files: parse → validate (Zod) → call a service → respond
+      services/            ← all business logic and Prisma access (jobService, paymentService,
+                             customerService, commissionPaymentService, tdsRemittanceService, …)
+      domain/              ← enums, Zod schemas (`*Schemas.ts`) and pure rule functions
+                             (`jobRules.ts`, `paymentRules.ts`) with their unit tests
       middleware/
         auth.ts            ← requireAuth: validates slw_session JWT, attaches user to req
         asyncHandler.ts    ← wraps async route handlers, forwards errors to Express
@@ -94,10 +96,11 @@ The system is used by internal staff only (admin-role users). There is no public
 | `finance/`            | Finance reports (FinanceReports.tsx at src root)   |
 | `history/`            | Activity/audit history                             |
 | `invoice/`            | Invoice generation                                 |
+| `statement/`          | Printable customer statement: dated debits/credits, running Dr/Cr balance (`customerStatementUtils.ts`) |
 | `owner-report/`       | Owner P&L summary                                  |
 | `records/`            | General records view                               |
 | `followups/`          | Customer follow-up scheduler                       |
-| `logger/`             | System log viewer                                  |
+| `logger/`             | System log viewer, admin ops: month lock + month-end close checklist, backups, recently deleted |
 
 ---
 
@@ -108,20 +111,21 @@ All routes are mounted under `/api` and require `requireAuth` unless noted.
 | File                    | Prefix                      | Notes                                    |
 |-------------------------|-----------------------------|------------------------------------------|
 | `auth.ts`               | `/api/auth`                 | Login, logout, session check — no auth   |
-| `customers.ts`          | `/api/customers`            | CRUD + soft delete                       |
+| `customers.ts`          | `/api/customers`            | CRUD. Delete is a hard delete, refused while jobs, payments or commission payouts exist — retire a customer with `isActive=false` |
 | `jobs.ts`               | `/api/jobs`                 | CRUD, filtering, status updates; `GET /next-bill-no` (RMP) |
 | `jobCardPhotos.ts`      | `/api/job-card-photos`      | RMP DC photo per job card; `POST /scan-rmp` reads a slip with Claude |
-| `payments.ts`           | `/api/payments`             | Payment recording and history            |
+| `payments.ts`           | `/api/payments`             | Payment recording and history; `DELETE ?all=true` removes vouchers only (never touches `Job.paidAmount`) |
 | `workTypes.ts`          | `/api/work-types`           | CRUD                                     |
 | `expenses.ts`           | `/api/expenses`             | CRUD, recurring support                  |
 | `commissionWorkers.ts`  | `/api/commission-workers`   | CRUD for commission worker profiles      |
-| `commissionPayments.ts` | `/api/commission-payments`  | Commission payout recording              |
+| `commissionPayments.ts` | `/api/commission-payments`  | Payout recording; worker must exist and belong to the customer, `workerName` comes from the worker, any `jobIds` must be that worker's and not already paid. `paymentType: 'agent'` records cash paid to an agent (stored with `workerId`/`customerId` 0 + `agentName`); agent rows are never worker commission, so totals over payouts must skip them |
 | `tdsRemittances.ts`     | `/api/tds-remittances`      | TDS deposits against agent-work deductions |
 | `followups.ts`          | `/api/followups`            | Per-customer follow-up dates and notes   |
-| `monthLocks.ts`         | `/api/month-locks`          | Lock/unlock accounting months            |
+| `monthLocks.ts`         | `/api/admin/month-locks`    | Lock/unlock accounting months            |
 | `logs.ts`               | `/api/logs`                 | Activity log read access                 |
 | `admin.ts`              | `/api/admin`                | Admin operations (import, seeding, etc.) |
-| `backups.ts`            | `/api/backups`              | Trigger/list PostgreSQL backups          |
+| `backups.ts`            | `/api/admin/backups`        | JSON backups of every table except `users`; restore needs a typed `reason`, first saves a `pre-restore:<user>` snapshot and returns its file name; `BACKUP_COPY_DIRECTORY` mirrors each backup elsewhere |
+| `recentlyDeleted.ts`    | `/api/recently-deleted`     | Deleted jobs/payments/expenses (30 days) restored from the activity-log `before` snapshot, same id; refused for a locked month, a taken bill/DC number or a missing customer |
 | `health.ts`             | `/api/health`               | Health check — no auth                   |
 | `docs.ts`               | `/api/docs`                 | Swagger UI — no auth                     |
 
@@ -136,16 +140,17 @@ Customer           id, name, shortCode, type (enum), hasCommission, requiresDc,
                    notes, isActive
 WorkType           id, category, name, shortCode, defaultUnit, defaultRate, isActive
 Job                id, customerId (FK), workTypeName, quantity, amount,
-                   commissionAmount, commissionWorkerId (FK),
+                   commissionAmount, commissionWorkerId (FK → CommissionWorker, restrict),
                    date, paymentStatus, paymentMode, paidAmount, workMode,
                    isSpotWork, jobCardId, billNo, dcNo, vehicleNo,
                    agentName, agentCommissionAmount, agentTdsAmount
 Payment            id, customerId (FK), amount, date, paymentMode,
                    breakdown (JSON), referenceNumber,
                    paymentForMonth, paymentForDate, paymentForFromDate
-CommissionWorker   id, customerId (FK), name, shareType, shareValue, isActive
-CommissionPayment  id, workerId, workerName, customerId, jobIds (JSON), amount, date
-TdsRemittance      id, amount, date, periodFrom, periodTo, challanNumber, notes
+CommissionWorker   id, customerId (FK), name, shareType, shareValue, isActive, isAgent
+CommissionPayment  id, workerId, workerName, customerId, jobIds (JSON), amount, date,
+                   paymentType ('worker'|'agent'), agentName
+TdsRemittance      id, amount, date, periodFrom, periodTo, challanNumber, bsrCode, challanSerialNo, notes
 Expense            id, category, description, amount, date,
                    isRecurring, recurringDay, notes
 ActivityLog        id, actorUserId (FK), entityType, entityId, action, message,
@@ -156,21 +161,28 @@ SystemSetting      key (string PK), value (JSON), createdAt, updatedAt
 JobCardPhoto       jobCardId (string PK), mimeType, data (bytes), createdAt
 ```
 
-**`Prisma.Decimal` values arrive on the frontend as `string`, not `number`.** `app.ts`
-registers a `json replacer` that would convert them, but `JSON.stringify` calls a value's
-own `toJSON` first, and `Decimal.toJSON()` already returned a string by the time the
-replacer sees it. Verified against a live response: `{"amount":"1250.5"}`.
-
-So every monetary field is typed `number` but may hold a string at runtime. Always coerce
-with `Number(value) || 0` — never `typeof value === 'number'`, and never arithmetic on the
-raw field (`"5" + 1` is `"51"`). `formatCurrency` accepts `number | string` and coerces.
+**Money reaches the frontend as `number`.** `Prisma.Decimal#toJSON` returns a string and
+`JSON.stringify` calls it before any `json replacer` runs, so `backend/src/lib/decimalJson.ts`
+overrides `toJSON` once (imported by `db/prisma.ts`) to return `toNumber()`. That covers
+responses, the Redis cache, backups and activity-log snapshots. Older builds sent strings
+(`{"amount":"1250.5"}`), and `0 + "1250.50"` concatenates, so frontend code that adds up money
+should still coerce with `Number(value) || 0` — never `typeof value === 'number'`, and never
+arithmetic on the raw field. Test fixtures should use string amounts to keep that honest.
 
 ---
 
 ## Auth flow
 
 - Login posts to `POST /api/auth/login` → sets `slw_session` HTTP-only cookie (JWT, 12 h default)
-- `requireAuth` middleware in `backend/src/middleware/auth.ts` verifies the cookie on every protected route
+- `requireAuth` middleware in `backend/src/middleware/auth.ts` verifies the cookie on every protected
+  route, then re-checks the user row (cached 60 s): an inactive user, or a token issued before
+  `User.tokenVersion` was bumped, is rejected. `POST /api/auth/logout-all` bumps it.
+- The audit actor is always the authenticated account's `User.name`. The login form's "display name"
+  is kept as a separate `operator` claim and written to the activity log's `metadata.operator`.
+- `ADMIN_API_KEY` alone (no user row) logs in only if `AUTH_ALLOW_LEGACY_API_KEY_LOGIN=true`, or while
+  the database has no active admin at all (bootstrap). A user whose hash is still the legacy
+  placeholder can sign in once with the key to get a real hash.
+- In production the server refuses to start with an example `AUTH_SESSION_SECRET` / `ADMIN_API_KEY`.
 - Frontend detects 401 responses in `src/lib/apiClient.ts` and redirects to login
 - Session timeout is also enforced client-side in `src/App.tsx` (12-hour inactivity default)
 - Only one role exists: `admin`
@@ -193,7 +205,8 @@ raw field (`"5" + 1` is `"51"`). `formatCurrency` accepts `number | string` and 
 
 1. **Route handlers are thin.** Parse request → validate with Zod → call service → return response. No business logic in route files.
 2. **Business logic lives in `backend/src/services/`.** Services do not import `req`/`res`.
-3. **All DB access is in services via Prisma.** Do not call `prisma` from routes directly.
+3. **All DB access is in services via Prisma.** Routes never import `prisma`. A route file is only
+   Zod parsing, a service call and the response. Write new Zod schemas in `domain/`.
 4. **Wrap all async route handlers with `asyncHandler`.** Never use try/catch in route files; let `asyncHandler` forward errors.
 5. **Throw `HttpError(status, message)` for expected errors.** The global error handler in `errorHandler.ts` formats these into JSON responses.
 6. **Validate all request bodies with Zod** before passing to services.
@@ -313,8 +326,30 @@ both exclude it, and `RevenueMetrics.agentTds` exists so the P&L still foots.
 ## Month locking
 
 - `MonthLock` records lock a specific `monthKey` (e.g. `"2024-03"`) from further edits.
-- Locked months should be checked before allowing job/payment mutations. Backend enforces this.
+- The backend enforces locks on jobs, payments, expenses, **commission payouts and TDS deposits**
+  (by their own date, old and new), and on edits to a customer's `openingBalance` / `advanceBalance`
+  when that customer has jobs or payments in a locked month (those two figures rewrite every
+  historical balance). Bulk deletes are blocked while any locked-month rows exist.
+- The admin override (`POST /api/admin/month-locks/override`, up to 240 min, `reason` required) lifts
+  every lock for every user while it is on.
 - The `monthLocks.ts` route handles lock/unlock operations.
+
+## Job rules enforced by the server (`domain/jobRules.ts`, `services/jobService.ts`)
+
+- Agent work (`jobFlowType = 'agent_work'`): `commissionAmount` is forced to 0, and a card's agent
+  commission + TDS cannot exceed the card's amount (checked on create/bulk; edits save a card line by
+  line, so the cap is not re-checked on update).
+- A card settlement (`paidAmount`) cannot exceed `amount + commissionAmount` when it is being set;
+  `paymentStatus` is derived from it. A bill can still be lowered under an existing settlement.
+- A commission worker must exist and belong to the job's customer (checked when set or changed).
+- RMP: job date may not be later than the DC date (create/bulk). Bill-no and DC-no uniqueness is
+  checked and written under one Postgres advisory lock, so simultaneous saves cannot both pass.
+
+## Payment rules enforced by the server (`domain/paymentRules.ts`)
+
+- A voucher is scoped to a month (`YYYY-MM`) **or** one day **or** a from–to range, never a mix.
+  Setting one kind through `PUT` clears the others.
+- A `breakdown`, when given, must add up to `amount`. The customer must exist.
 
 ---
 
@@ -368,7 +403,9 @@ npm run dev:backend                # Express in tsx watch mode (port 3001), rest
 npm run build                      # Vite production build → dist/
 npm run build:backend              # tsc backend → backend/dist/
 npm run validate                   # type-check + build (frontend + backend)
-npm run test                       # Vitest
+npm run test                       # Vitest, frontend only (no database needed)
+npm run test:backend               # Vitest, backend — needs Postgres (see Testing conventions)
+npm run test:all                   # both
 npm run test:coverage              # Vitest with coverage
 npm run lint:check                 # ESLint across frontend + backend
 npm run type-check                 # frontend tsc --noEmit
@@ -423,10 +460,11 @@ ADMIN_API_KEY=slw-local-admin-key
 AUTH_SESSION_SECRET=change-this-in-production
 AUTH_SESSION_HOURS=12
 AUTH_DEFAULT_ADMIN_EMAIL=local-admin@slw.local
-AUTH_ALLOW_LEGACY_API_KEY_LOGIN=true
+AUTH_ALLOW_LEGACY_API_KEY_LOGIN=false   # default; true lets ADMIN_API_KEY log in with no user account
 BACKUP_DIRECTORY=../backups
-BACKUP_SCHEDULE_HOURS=24
+BACKUP_SCHEDULE_HOURS=24            # on/off only: >0 = one backup a day at BACKUP_SCHEDULE_TIME, 0 = off
 BACKUP_RETENTION_DAYS=30
+BACKUP_COPY_DIRECTORY=              # optional: also copy every backup here (other disk, synced folder, NAS)
 SENTRY_DSN=                        # optional
 ANTHROPIC_API_KEY=                 # optional — enables RMP DC scanning
 ```
@@ -441,6 +479,12 @@ ANTHROPIC_API_KEY=                 # optional — enables RMP DC scanning
 - Integration test API routes with Supertest — avoid mocking Prisma if you can test with a real DB.
 - Test files live next to the file they test: `jobUtils.test.ts` alongside `jobUtils.ts`.
 - Do not assert implementation details. Assert observable behaviour and return values.
+- Backend DB-backed tests write to whatever `DATABASE_URL` points at. Point them at a scratch
+  database (name containing `test`, e.g. `createdb slw_test`, then `npm --prefix backend run
+  prisma:deploy` and `db:seed` with that URL). Suites that wipe tables (backup restore, bulk payment
+  delete) only run when the database name contains `test`. CI provides one.
+- On Windows run backend Vitest from an uppercase `C:\...` path; a lowercase drive letter fails every suite.
+- Use string amounts in fixtures that mimic API data.
 
 ---
 

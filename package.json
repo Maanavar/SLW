@@ -14,6 +14,8 @@
     "format:check": "prettier --check .",
     "lint:check": "eslint \"src/**/*.{ts,tsx}\" \"backend/src/**/*.ts\"",
     "test": "vitest run",
+    "test:backend": "npm --prefix backend run test",
+    "test:all": "npm run test && npm run test:backend",
     "test:coverage": "vitest run --coverage",
     "preview": "npx http-server dist -p 8080",
     "preview:react": "npx http-server dist -p 8080",
