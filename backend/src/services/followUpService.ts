@@ -92,8 +92,12 @@ function computeOutstandingAndAgeing(params: {
     0
   );
 
+  // Card settlements and vouchers are separate records of money received, so they add up;
+  // taking the larger of the two would drop the other (see "Payments and balances" in
+  // CLAUDE.md). A negative opening balance is credit the customer arrived with.
+  const openingCredit = Math.max(0, -openingBalance);
   const totalDue = Math.max(0, openingBalance) + totalDueFromJobs;
-  const totalPaid = Math.max(totalPaidFromJobs, totalPaidFromPayments);
+  const totalPaid = totalPaidFromJobs + totalPaidFromPayments + openingCredit;
   const totalOutstanding = Math.max(0, totalDue - totalPaid);
 
   if (totalOutstanding <= 0) {
@@ -297,6 +301,13 @@ export async function getFollowUpOverview(): Promise<FollowUpOverview> {
     ageingSummary,
     callList,
   };
+}
+
+export async function findCustomerForFollowUp(customerId: number) {
+  return prisma.customer.findUnique({
+    where: { id: customerId },
+    select: { id: true, name: true },
+  });
 }
 
 export async function upsertCustomerFollowUp(params: {

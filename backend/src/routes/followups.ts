@@ -1,12 +1,12 @@
 import { Router } from 'express';
 import { z } from 'zod';
-import { prisma } from '../db/prisma';
 import { asyncHandler } from '../middleware/asyncHandler';
 import { HttpError } from '../middleware/httpError';
 import { parseId } from '../utils/ids';
 import { isLocalDateString } from '../utils/date';
 import {
   clearCustomerFollowUp,
+  findCustomerForFollowUp,
   getFollowUpOverview,
   upsertCustomerFollowUp,
 } from '../services/followUpService';
@@ -38,10 +38,7 @@ router.put(
     const payload = upsertFollowUpSchema.parse(req.body);
     const actor = getActorFromRequest(req);
 
-    const customer = await prisma.customer.findUnique({
-      where: { id: customerId },
-      select: { id: true, name: true },
-    });
+    const customer = await findCustomerForFollowUp(customerId);
     if (!customer) {
       throw new HttpError(404, 'Customer not found');
     }

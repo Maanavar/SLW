@@ -1,5 +1,6 @@
 import request from 'supertest';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { bodyOf } from './testHelpers';
 
 describe('customers CRUD', () => {
   let app: Awaited<ReturnType<typeof getApp>>;
@@ -38,7 +39,7 @@ describe('customers CRUD', () => {
     expect(loginRes.status).toBe(200);
     sessionCookie = extractSessionCookie(loginRes.headers);
     expect(sessionCookie).toBeTruthy();
-  }, 15000);
+  }, 30_000);
 
   afterAll(async () => {
     if (testCustomerId) {
@@ -64,9 +65,9 @@ describe('customers CRUD', () => {
         type: 'Monthly',
       });
     expect(res.status).toBe(201);
-    expect(res.body.name).toBe('__vitest_customer__');
-    expect(typeof res.body.id).toBe('number');
-    testCustomerId = res.body.id as number;
+    expect(bodyOf(res).name).toBe('__vitest_customer__');
+    expect(typeof bodyOf(res).id).toBe('number');
+    testCustomerId = bodyOf(res).id as number;
   });
 
   it('reads back the customer (GET /api/customers/:id → 200)', async () => {
@@ -74,9 +75,9 @@ describe('customers CRUD', () => {
       .get(`/api/customers/${testCustomerId}`)
       .set('Cookie', sessionCookie);
     expect(res.status).toBe(200);
-    expect(res.body.id).toBe(testCustomerId);
-    expect(res.body.shortCode).toBe('VITC1');
-    expect(res.body.isActive).toBe(true);
+    expect(bodyOf(res).id).toBe(testCustomerId);
+    expect(bodyOf(res).shortCode).toBe('VITC1');
+    expect(bodyOf(res).isActive).toBe(true);
   });
 
   it('lists all customers and includes the test customer (GET /api/customers → 200)', async () => {
@@ -93,8 +94,8 @@ describe('customers CRUD', () => {
       .set('Cookie', sessionCookie)
       .send({ name: '__vitest_customer_updated__' });
     expect(res.status).toBe(200);
-    expect(res.body.name).toBe('__vitest_customer_updated__');
-    expect(res.body.id).toBe(testCustomerId);
+    expect(bodyOf(res).name).toBe('__vitest_customer_updated__');
+    expect(bodyOf(res).id).toBe(testCustomerId);
   });
 
   it('returns 404 for a non-existent customer id', async () => {

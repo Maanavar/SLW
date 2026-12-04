@@ -21,7 +21,8 @@ const lockSchema = z.object({
 
 const overrideSchema = z.object({
   minutes: z.number().int().min(1).max(240),
-  reason: z.string().trim().max(300).nullable().optional(),
+  // Lifts every lock for every user, so the log must say why.
+  reason: z.string().trim().min(5, 'Give a reason of at least 5 characters.').max(300),
 });
 
 function assertAdmin(req: Parameters<typeof getAuthUser>[0]) {
@@ -92,7 +93,7 @@ router.post(
     assertAdmin(req);
     const payload = overrideSchema.parse(req.body);
     const actor = getActorFromRequest(req);
-    const override = await setMonthLockOverride(req, payload.minutes, payload.reason ?? undefined);
+    const override = await setMonthLockOverride(req, payload.minutes, payload.reason);
 
     await createActivityLog({
       actor,

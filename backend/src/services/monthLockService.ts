@@ -215,6 +215,34 @@ export async function assertDatesMutationAllowed(
   await assertUnlockedMonths(monthKeys, contextLabel);
 }
 
+/**
+ * Opening and advance balances feed every historical balance, invoice and carry-forward for a
+ * customer, so editing one rewrites locked months even though no dated row is touched.
+ */
+export async function assertCustomerBalanceEditAllowed(customerId: number, contextLabel: string) {
+  const locks = await prisma.monthLock.findMany({ select: { monthKey: true } });
+  if (locks.length === 0) {
+    return;
+  }
+  if (await isMonthLockOverrideActive()) {
+    return;
+  }
+
+  const predicates = locks.map((lock) => ({ date: { startsWith: `${lock.monthKey}-` } }));
+  const [jobs, payments] = await Promise.all([
+    prisma.job.count({ where: { customerId, OR: predicates } }),
+    prisma.payment.count({ where: { customerId, OR: predicates } }),
+  ]);
+  if (jobs + payments === 0) {
+    return;
+  }
+
+  throw new HttpError(
+    423,
+    `${contextLabel} is blocked because this customer has records in a locked month. Enable admin override to continue.`
+  );
+}
+
 async function hasLockedMonthRows(
   entity: 'jobs' | 'payments' | 'expenses'
 ): Promise<{ lockedMonthKeys: string[]; affectedRowCount: number }> {

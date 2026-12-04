@@ -16,6 +16,7 @@ import { tdsRemittancesRouter } from './tdsRemittances';
 import { followUpsRouter } from './followups';
 import { monthLocksRouter } from './monthLocks';
 import { backupsRouter } from './backups';
+import { recentlyDeletedRouter } from './recentlyDeleted';
 import { requireAuth } from '../middleware/auth';
 
 const router = Router();
@@ -38,5 +39,6 @@ router.use('/logs', logsRouter);
 router.use('/admin', adminRouter);
 router.use('/admin/month-locks', monthLocksRouter);
 router.use('/admin/backups', backupsRouter);
+router.use('/recently-deleted', recentlyDeletedRouter);
 
 export { router as apiRouter };

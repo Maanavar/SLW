@@ -1,7 +1,7 @@
 import { Router } from 'express';
 import { z } from 'zod';
-import { prisma } from '../db/prisma';
 import { asyncHandler } from '../middleware/asyncHandler';
+import { listActivityLogs } from '../services/logService';
 
 const querySchema = z.object({
   limit: z.coerce.number().int().min(1).max(500).default(100),
@@ -22,27 +22,7 @@ router.get(
       action: req.query.action,
     });
 
-    const where = {
-      ...(parsed.entityType ? { entityType: parsed.entityType } : {}),
-      ...(parsed.action ? { action: parsed.action } : {}),
-    };
-
-    const [items, total] = await Promise.all([
-      prisma.activityLog.findMany({
-        where,
-        orderBy: { createdAt: 'desc' },
-        skip: parsed.offset,
-        take: parsed.limit,
-      }),
-      prisma.activityLog.count({ where }),
-    ]);
-
-    res.json({
-      total,
-      limit: parsed.limit,
-      offset: parsed.offset,
-      items,
-    });
+    res.json(await listActivityLogs(parsed));
   })
 );
 

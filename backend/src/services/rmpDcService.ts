@@ -1,3 +1,4 @@
+import type { Prisma } from '@prisma/client';
 import { prisma } from '../db/prisma';
 import { HttpError } from '../middleware/httpError';
 import { RMP_CUSTOMER_WHERE, isRmpCustomerRecord } from './rmpBillNoService';
@@ -9,18 +10,21 @@ export async function assertRmpDcNotDuplicated(params: {
   dcDate: string | null | undefined;
   jobCardId: string | null;
   excludeJobId?: number;
+  /** Pass the transaction client when the check must hold until the job is written. */
+  db?: Prisma.TransactionClient;
 }): Promise<void> {
+  const db = params.db ?? prisma;
   const dcNo = params.dcNo?.trim();
   const dcDate = params.dcDate?.trim();
   if (!dcNo || !dcDate) return;
 
-  const customer = await prisma.customer.findUnique({
+  const customer = await db.customer.findUnique({
     where: { id: params.customerId },
     select: { shortCode: true, name: true },
   });
   if (!customer || !isRmpCustomerRecord(customer)) return;
 
-  const duplicate = await prisma.job.findFirst({
+  const duplicate = await db.job.findFirst({
     where: {
       customer: RMP_CUSTOMER_WHERE,
       dcNo,

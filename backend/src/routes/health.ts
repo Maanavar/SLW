@@ -1,6 +1,6 @@
 import { Router } from 'express';
 import { asyncHandler } from '../middleware/asyncHandler';
-import { prisma } from '../db/prisma';
+import { checkDatabase } from '../services/healthService';
 
 const router = Router();
 
@@ -18,7 +18,7 @@ router.get(
 router.get(
   '/db',
   asyncHandler(async (_req, res) => {
-    await prisma.$queryRaw`SELECT 1`;
+    await checkDatabase();
     res.json({
       status: 'ok',
       database: 'connected',
