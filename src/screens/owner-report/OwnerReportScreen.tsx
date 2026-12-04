@@ -177,7 +177,7 @@ export function OwnerReportScreen() {
     const map = new Map<string, number>();
     for (const e of monthExpenses) {
       const cat = e.category || 'Other';
-      map.set(cat, (map.get(cat) || 0) + e.amount);
+      map.set(cat, (map.get(cat) || 0) + (Number(e.amount) || 0));
     }
     return Array.from(map.entries())
       .sort((a, b) => b[1] - a[1])

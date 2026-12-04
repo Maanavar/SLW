@@ -53,10 +53,13 @@ export function getJobWorkName(job: Job): string {
 
 /**
  * Get final bill value for a job line.
- * Business rule: Final Bill = Amount + Commission.
+ * Business rule: Final Bill = Amount + worker Commission (agent work bills the amount alone).
  */
 export function getJobFinalBillValue(job: Job): number {
-  return (Number(job.amount) || 0) + (Number(job.commissionAmount) || 0);
+  // Agent work bills the amount alone. A worker commission left on such a row (the server
+  // now zeroes it, but older rows may carry one) is not billed, or it would be revenue that
+  // belongs to nobody in the P&L.
+  return (Number(job.amount) || 0) + getJobWorkerCommissionExpense(job);
 }
 
 export function isAgentWorkJob(job: Job): boolean {
@@ -111,7 +114,7 @@ export function getJobPaymentMode(job: Job): string {
  * Get paid amount for job
  */
 export function getJobPaidAmount(job: Job): number {
-  // paidAmount arrives as a Prisma Decimal string from the API — use Number() not typeof check
+  // paidAmount arrives as a Prisma Decimal string from the API â€” use Number() not typeof check
   if (job.paidAmount != null) {
     return Number(job.paidAmount) || 0;
   }
@@ -138,7 +141,7 @@ export function getPaymentStatusFromAmounts(paid: number, due: number): PaymentS
   }
 
   // Tolerance, not `>=`: a card settled by several vouchers can land on 499.99999 against a
-  // 500 bill and would otherwise read "Partially Paid" beside a pending amount of ₹0.00.
+  // 500 bill and would otherwise read "Partially Paid" beside a pending amount of â‚¹0.00.
   if (normalizedPaid >= normalizedDue - SETTLEMENT_EPSILON) {
     return 'Paid';
   }
@@ -149,7 +152,7 @@ export function getPaymentStatusFromAmounts(paid: number, due: number): PaymentS
 /**
  * Get our net income for a job line.
  * For SLW work: job.amount is the net income.
- * For agent work: SLW retains only the commission — TDS is a government pass-through, not income.
+ * For agent work: SLW retains only the commission â€” TDS is a government pass-through, not income.
  */
 export function getJobNetValue(job: Job): number {
   if (!isAgentWorkJob(job)) {
@@ -178,12 +181,13 @@ export function getJobDcStatus(job: Job, customer?: Customer): string {
 
 /**
  * All-time customer balance.
- * Balance = openingBalance + Total Final Bill - Total Paid - unapplied advance
+ * Balance = openingBalance + Total Final Bill - Total Paid - unapplied advance.
+ * Negative means the customer is in credit.
  *
  * Vouchers and card-level settlements are separate records of separate money,
  * so they add. See buildCollectionRecords for why this is not max().
  *
- * Payment scope is irrelevant here because nothing is sliced by period — every bill and
+ * Payment scope is irrelevant here because nothing is sliced by period â€” every bill and
  * every receipt is in view. For a balance *as at* a date, use
  * `calculateCustomerBalanceAmounts`, which allocates receipts to the work they settle.
  *
@@ -209,13 +213,14 @@ export function calculateCustomerBalance(
     0
   );
 
-  return Math.max(
-    0,
+  // Not floored: a customer who has overpaid is in credit (negative). Flooring hid that and
+  // made this screen disagree with calculateCustomerBalanceAmounts, which does not floor.
+  return (
     (openingBalance || 0) +
-      totalDue -
-      totalPaidFromPayments -
-      totalPaidFromJobs -
-      (advanceBalance || 0)
+    totalDue -
+    totalPaidFromPayments -
+    totalPaidFromJobs -
+    (advanceBalance || 0)
   );
 }
 
@@ -260,7 +265,7 @@ export function getJobSummary(jobs: Job[]): JobSummary {
   const billed = jobs.reduce((sum, job) => sum + getJobFinalBillValue(job), 0);
   const commission = jobs.reduce((sum, job) => sum + getJobWorkerCommissionExpense(job), 0);
   const net = jobs.reduce((sum, job) => sum + getJobNetValue(job), 0);
-  // Capped per line and floored, matching getJobCardPaymentSummary — otherwise an overpaid
+  // Capped per line and floored, matching getJobCardPaymentSummary â€” otherwise an overpaid
   // card made this list total disagree in sign with the card totals it is summarising.
   const received = jobs.reduce(
     (sum, job) => sum + Math.min(getJobFinalBillValue(job), getJobPaidAmount(job)),

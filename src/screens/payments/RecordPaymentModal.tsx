@@ -19,6 +19,7 @@ import {
   SINGLE_MODE_LABELS,
   buildPaymentScopeFields,
   generateMeaningfulPaymentId,
+  getCollectionDisplay,
 } from '@/lib/paymentUtils';
 import {
   getLocalDateString,
@@ -110,6 +111,11 @@ export function RecordPaymentModal({
     };
   }, [selectedCustomer, jobs, payments]);
 
+  const collectionDisplay = useMemo(
+    () => getCollectionDisplay(customerBalance.balance, selectedCustomer?.advanceBalance ?? 0),
+    [customerBalance.balance, selectedCustomer?.advanceBalance]
+  );
+
   const scopeRange = useMemo(() => {
     if (paymentScope === 'week')  return { from: weekFrom, to: weekTo };
     if (paymentScope === 'month') return getMonthRange(selectedMonth, today);
@@ -137,20 +143,20 @@ export function RecordPaymentModal({
 
   useEffect(() => {
     if (isSettled && selectedCustomer) {
-      setAmount(String(customerBalance.balance));
+      setAmount(String(collectionDisplay.toCollect));
       if (paymentScopeRef.current !== 'manual') setScopeClearedBySettle(true);
       setPaymentScope('manual');
     }
     if (!isSettled) setScopeClearedBySettle(false);
-  }, [isSettled, selectedCustomer, customerBalance.balance]);
+  }, [isSettled, selectedCustomer, collectionDisplay.toCollect]);
 
   useEffect(() => {
     if (paymentScope !== 'manual') {
-      const advance = selectedCustomer?.advanceBalance || 0;
-      const net = Math.max(0, scopedPendingAmount - advance);
-      setAmount(net > 0 ? String(net) : '');
+      // The advance is a standing, undated figure; netting it off every scoped payment would
+      // let the same advance cover each one.
+      setAmount(scopedPendingAmount > 0 ? String(scopedPendingAmount) : '');
     }
-  }, [paymentScope, scopedPendingAmount, selectedCustomer?.advanceBalance]);
+  }, [paymentScope, scopedPendingAmount]);
 
   const resetForm = () => {
     clearFieldErrors();
@@ -222,8 +228,7 @@ export function RecordPaymentModal({
     if (paymentDate > today) { toast.error('Error', 'Future payment date not allowed'); return; }
 
     if (paymentScope !== 'manual') {
-      const advanceAvailable = selectedCustomer?.advanceBalance || 0;
-      const requiredScopedAmount = Math.max(0, scopedPendingAmount - advanceAvailable);
+      const requiredScopedAmount = scopedPendingAmount;
       if (!scopeRange?.from || !scopeRange?.to) { toast.error('Error', 'Select a valid date scope'); return; }
       if (scopeRange.from > scopeRange.to)        { toast.error('Error', 'Start date must be before end date'); return; }
       if (scopeRange.from > today || scopeRange.to > today) { toast.error('Error', 'Future dates not allowed'); return; }
@@ -327,26 +332,32 @@ export function RecordPaymentModal({
         </div>
 
         {/* Balance info */}
-        {selectedCustomer && customerBalance.balance > 0 && (
+        {selectedCustomer && collectionDisplay.toCollect > 0 && (
           <div className="rpm-balance">
             <div className="rpm-balance-row">
               <span className="rpm-balance-label">Outstanding</span>
-              <span className="rpm-balance-val rpm-balance-val--red">{formatCurrency(customerBalance.balance)}</span>
+              <span className="rpm-balance-val rpm-balance-val--red">{formatCurrency(collectionDisplay.outstandingBeforeAdvance)}</span>
             </div>
-            {(selectedCustomer.advanceBalance ?? 0) > 0 && (
+            {collectionDisplay.advance > 0 && (
               <>
                 <div className="rpm-balance-row">
                   <span className="rpm-balance-label">Advance credit</span>
-                  <span className="rpm-balance-val rpm-balance-val--green">{formatCurrency(selectedCustomer.advanceBalance!)}</span>
+                  <span className="rpm-balance-val rpm-balance-val--green">{formatCurrency(collectionDisplay.advance)}</span>
                 </div>
                 <div className="rpm-balance-row rpm-balance-row--divider">
                   <span className="rpm-balance-label">To collect</span>
-                  <span className="rpm-balance-val rpm-balance-val--red">
-                    {formatCurrency(Math.max(0, customerBalance.balance - (selectedCustomer.advanceBalance || 0)))}
-                  </span>
+                  <span className="rpm-balance-val rpm-balance-val--red">{formatCurrency(collectionDisplay.toCollect)}</span>
                 </div>
               </>
             )}
+          </div>
+        )}
+        {selectedCustomer && collectionDisplay.credit > 0.005 && (
+          <div className="rpm-balance">
+            <div className="rpm-balance-row">
+              <span className="rpm-balance-label">Customer credit</span>
+              <span className="rpm-balance-val rpm-balance-val--green">{formatCurrency(collectionDisplay.credit)}</span>
+            </div>
           </div>
         )}
 
@@ -498,18 +509,12 @@ export function RecordPaymentModal({
               onChange={e => { setAmount(e.target.value); clearError('amount'); }}
               step="0.01" min="0" required />
             {fieldErrors.amount && <p className="rpm-field-error">{fieldErrors.amount}</p>}
-            {selectedCustomer && customerBalance.balance > 0 && (
+            {selectedCustomer && collectionDisplay.toCollect > 0 && (
               <div className="rpm-fill-chips">
                 <button type="button" className="rpm-fill-chip"
-                  onClick={() => setAmount(String(customerBalance.balance))}>
-                  Balance: {formatCurrency(customerBalance.balance)}
+                  onClick={() => setAmount(String(collectionDisplay.toCollect))}>
+                  {collectionDisplay.advance > 0 ? 'After advance' : 'Balance'}: {formatCurrency(collectionDisplay.toCollect)}
                 </button>
-                {(selectedCustomer.advanceBalance ?? 0) > 0 && (
-                  <button type="button" className="rpm-fill-chip"
-                    onClick={() => setAmount(String(Math.max(0, customerBalance.balance - (selectedCustomer.advanceBalance || 0))))}>
-                    After advance: {formatCurrency(Math.max(0, customerBalance.balance - (selectedCustomer.advanceBalance || 0)))}
-                  </button>
-                )}
               </div>
             )}
           </div>

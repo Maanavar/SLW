@@ -225,6 +225,7 @@ describe('overpayment on a job card settles the older card', () => {
     const resolved = resolveJobPayments(jobs, [excessVoucher]);
     expect(resolved.find((j) => j.id === 1)?.paidAmount).toBe(2500);
     expect(resolved.find((j) => j.id === 2)?.paidAmount).toBe(1000);
-    expect(calculateCustomerBalance(jobs, [excessVoucher], customer.id)).toBe(0);
+    // Each job is capped at its own bill (above); the 500 beyond everything owed is credit.
+    expect(calculateCustomerBalance(jobs, [excessVoucher], customer.id)).toBe(-500);
   });
 });

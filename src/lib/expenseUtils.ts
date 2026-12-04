@@ -46,7 +46,7 @@ export function calculateExpenseMetrics(
     ? expenses.filter((e) => e.date >= filterByDate.from && e.date <= filterByDate.to)
     : expenses;
 
-  const totalExpenses = filtered.reduce((sum, e) => sum + (e.amount || 0), 0);
+  const totalExpenses = filtered.reduce((sum, e) => sum + (Number(e.amount) || 0), 0);
   const expensesByCategory: Record<string, number> = {};
 
   // Initialize all categories
@@ -57,13 +57,13 @@ export function calculateExpenseMetrics(
   // Sum by category
   filtered.forEach((expense) => {
     expensesByCategory[expense.category] =
-      (expensesByCategory[expense.category] || 0) + (expense.amount || 0);
+      (expensesByCategory[expense.category] || 0) + (Number(expense.amount) || 0);
   });
 
   // Calculate recurring vs variable
   const monthlyRecurring = filtered
     .filter((e) => e.isRecurring)
-    .reduce((sum, e) => sum + (e.amount || 0), 0);
+    .reduce((sum, e) => sum + (Number(e.amount) || 0), 0);
 
   const variableExpenses = totalExpenses - monthlyRecurring;
 
@@ -122,7 +122,7 @@ export function getMonthlyExpenseProjection(expenses: Expense[]): number {
   );
 
   // Sum recurring (they happen every month)
-  const recurringTotal = recurringExpenses.reduce((sum, e) => sum + (e.amount || 0), 0);
+  const recurringTotal = recurringExpenses.reduce((sum, e) => sum + (Number(e.amount) || 0), 0);
 
   // Get variable expenses from this month
   const monthStart = getLocalDateString(new Date(currentYear, currentMonth, 1));
@@ -132,7 +132,7 @@ export function getMonthlyExpenseProjection(expenses: Expense[]): number {
     .filter(
       (e) => !e.isRecurring && e.date >= monthStart && e.date <= monthEnd
     )
-    .reduce((sum, e) => sum + (e.amount || 0), 0);
+    .reduce((sum, e) => sum + (Number(e.amount) || 0), 0);
 
   return recurringTotal + variableThisMonth;
 }

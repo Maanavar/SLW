@@ -86,3 +86,29 @@ export function formatPaymentBreakdown(payment: Payment): string {
 
   return parts.join(' + ');
 }
+
+export interface CollectionDisplay {
+  /** What the customer owes before any advance is taken off. */
+  outstandingBeforeAdvance: number;
+  advance: number;
+  /** What is still to be collected today. Never negative. */
+  toCollect: number;
+  /** How far in credit the customer is, when they are. */
+  credit: number;
+}
+
+/**
+ * `balance` comes from calculateCustomerBalance, which has already taken the advance off.
+ * Subtracting the advance again under-states what is owed, so the "before advance" figure is
+ * rebuilt by adding it back and "to collect" is the balance itself.
+ */
+export function getCollectionDisplay(balance: number, advanceBalance: number): CollectionDisplay {
+  const advance = Number(advanceBalance) || 0;
+  const net = Number(balance) || 0;
+  return {
+    outstandingBeforeAdvance: Math.max(0, net + advance),
+    advance,
+    toCollect: Math.max(0, net),
+    credit: Math.max(0, -net),
+  };
+}

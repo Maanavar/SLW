@@ -69,6 +69,26 @@ describe('getTdsDueDate', () => {
   it('rolls over the year end', () => {
     expect(getTdsDueDate('2026-12')).toBe('2027-01-07');
   });
+
+  it('gives March deductions until 30 April, not 7 April', () => {
+    expect(getTdsDueDate('2026-03')).toBe('2026-04-30');
+  });
+});
+
+describe('March deductions are not overdue until 30 April', () => {
+  const march = [agentJob(1, '2026-03-12', 10000, 200)];
+
+  it('is not overdue on 8 April', () => {
+    expect(getUnremittedTdsMonths(march, [], '2026-04-08')[0]).toMatchObject({
+      monthKey: '2026-03',
+      dueDate: '2026-04-30',
+      isOverdue: false,
+    });
+  });
+
+  it('is overdue on 1 May', () => {
+    expect(getUnremittedTdsMonths(march, [], '2026-05-01')[0].isOverdue).toBe(true);
+  });
 });
 
 describe('getUnremittedTdsMonths', () => {

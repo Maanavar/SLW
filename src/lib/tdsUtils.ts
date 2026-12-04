@@ -48,9 +48,16 @@ export function calculateTdsPosition(
   return { withheld, remitted, held: withheld - remitted };
 }
 
-/** Statutory deposit deadline: the 7th of the month after the deduction. */
+/**
+ * Statutory deposit deadline (Income-tax Rules, Rule 30) for a non-government deductor: the
+ * 7th of the month after the deduction — except March, whose deadline is 30 April because
+ * the financial year is closing.
+ */
 export function getTdsDueDate(deductionMonthKey: string): string {
   const [year, month] = deductionMonthKey.split('-').map(Number);
+  if (month === 3) {
+    return `${year}-04-30`;
+  }
   const dueYear = month === 12 ? year + 1 : year;
   const dueMonth = month === 12 ? 1 : month + 1;
   return `${dueYear}-${String(dueMonth).padStart(2, '0')}-07`;

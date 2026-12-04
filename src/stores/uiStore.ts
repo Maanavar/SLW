@@ -168,7 +168,8 @@ function syncLegacyThemeKey(theme: 'light' | 'dark') {
 if (typeof document !== 'undefined') {
   try {
     const persistedRaw = localStorage.getItem('slw_ui_v1');
-    const alreadyHasTheme = persistedRaw && JSON.parse(persistedRaw)?.state?.theme;
+    const alreadyHasTheme =
+      persistedRaw && (JSON.parse(persistedRaw) as { state?: { theme?: string } } | null)?.state?.theme;
     if (!alreadyHasTheme) {
       const legacyTheme = localStorage.getItem('siva_theme');
       if (legacyTheme === 'light' || legacyTheme === 'dark') {

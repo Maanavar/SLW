@@ -66,23 +66,30 @@ describe('jobUtils', () => {
     expect(calculateCustomerBalance(jobs, [], 1, 0)).toBe(500);
   });
 
-  it('uses job-card paid amounts when they are higher than vouchers', () => {
+  it('shows a customer who paid the card in full and then a voucher as in credit', () => {
     const jobs: Job[] = [
       createJob({ id: 1, customerId: 1, amount: 1000, commissionAmount: 0, paidAmount: 1000 }),
     ];
     const payments = [{ customerId: 1, amount: 700 }];
-    expect(calculateCustomerBalance(jobs, payments, 1, 0)).toBe(0);
+    expect(calculateCustomerBalance(jobs, payments, 1, 0)).toBe(-700);
   });
 
-  it('never reports a negative balance when collections exceed the bill', () => {
+  it('reports credit as a negative balance instead of flooring it to zero', () => {
     const jobs: Job[] = [
       createJob({ id: 1, customerId: 1, amount: 1000, commissionAmount: 0, paidAmount: 600 }),
     ];
     const payments = [{ customerId: 1, amount: 700 }];
-    expect(calculateCustomerBalance(jobs, payments, 1, 0)).toBe(0);
+    expect(calculateCustomerBalance(jobs, payments, 1, 0)).toBe(-300);
   });
 
-  it('keeps linked settlement vouchers balanced with prior job-paid amounts', () => {
+  it('is negative for bill 1000 paid 1500, and a negative opening balance carries through', () => {
+    const jobs: Job[] = [createJob({ id: 1, customerId: 1, amount: '1000' as unknown as number })];
+    const payments = [{ customerId: 1, amount: '1500' as unknown as number }];
+    expect(calculateCustomerBalance(jobs, payments, 1, 0)).toBe(-500);
+    expect(calculateCustomerBalance(jobs, [], 1, -250)).toBe(750);
+  });
+
+  it('adds a tagged settlement voucher to the card settlement rather than suppressing it', () => {
     const jobs: Job[] = [
       createJob({
         id: 1,
@@ -94,7 +101,8 @@ describe('jobUtils', () => {
     ];
     const payments = [{ customerId: 1, amount: 700, notes: 'From JobCard JC-1' }];
 
-    expect(calculateCustomerBalance(jobs, payments, 1, 0)).toBe(0);
+    // Card settlements and vouchers are separate money (CLAUDE.md "Payments and balances").
+    expect(calculateCustomerBalance(jobs, payments, 1, 0)).toBe(-700);
   });
 
   it('matches WP balance from card settlements plus vouchers', () => {

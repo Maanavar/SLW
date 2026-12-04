@@ -256,26 +256,26 @@ export function PaymentForm() {
   // ── Summary stats ─────────────────────────────────────────────────────────
 
   const summary = useMemo(() => {
-    const total    = filteredPayments.reduce((s, p) => s + (p.amount || 0), 0);
+    const total    = filteredPayments.reduce((s, p) => s + (Number(p.amount) || 0), 0);
     const count    = filteredPayments.length;
     const avg      = count > 0 ? total / count : 0;
     const byCash   = filteredPayments.reduce((s, p) => {
-      if (p.paymentMode === 'Cash')  return s + p.amount;
+      if (p.paymentMode === 'Cash')  return s + (Number(p.amount) || 0);
       if (p.paymentMode === 'Mixed') return s + (p.breakdown?.cash || 0);
       return s;
     }, 0);
     const byUPI    = filteredPayments.reduce((s, p) => {
-      if (p.paymentMode === 'UPI')   return s + p.amount;
+      if (p.paymentMode === 'UPI')   return s + (Number(p.amount) || 0);
       if (p.paymentMode === 'Mixed') return s + (p.breakdown?.upi || 0);
       return s;
     }, 0);
     const byBank   = filteredPayments.reduce((s, p) => {
-      if (p.paymentMode === 'Bank')  return s + p.amount;
+      if (p.paymentMode === 'Bank')  return s + (Number(p.amount) || 0);
       if (p.paymentMode === 'Mixed') return s + (p.breakdown?.bank || 0);
       return s;
     }, 0);
     const byCheque = filteredPayments.reduce((s, p) => {
-      if (p.paymentMode === 'Cheque') return s + p.amount;
+      if (p.paymentMode === 'Cheque') return s + (Number(p.amount) || 0);
       if (p.paymentMode === 'Mixed')  return s + (p.breakdown?.cheque || 0);
       return s;
     }, 0);
