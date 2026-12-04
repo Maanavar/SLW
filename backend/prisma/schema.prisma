@@ -14,6 +14,7 @@ model User {
   role         String        @default("admin") @db.VarChar(20)
   passwordHash String        @db.VarChar(255)
   isActive     Boolean       @default(true)
+  tokenVersion Int           @default(0)
   createdAt    DateTime      @default(now())
   updatedAt    DateTime      @updatedAt
   activityLogs ActivityLog[]
@@ -22,24 +23,24 @@ model User {
 }
 
 model Customer {
-  id             Int       @id @default(autoincrement())
-  name           String    @db.VarChar(120)
-  shortCode      String    @db.VarChar(20)
-  type           String    @db.VarChar(20)
-  hasCommission  Boolean   @default(false)
-  requiresDc     Boolean   @default(false)
-  hasBillNo      Boolean   @default(false)
-  advanceBalance  Decimal   @default(0) @db.Decimal(14, 2)
-  openingBalance  Decimal   @default(0) @db.Decimal(14, 2)
-  invoiceGroup    String?   @db.VarChar(10)
-  notes           String    @default("")
-  isActive       Boolean   @default(true)
-  createdAt      DateTime  @default(now())
-  updatedAt      DateTime  @updatedAt
-  jobs            Job[]
-  payments        Payment[]
+  id                Int                @id @default(autoincrement())
+  name              String             @db.VarChar(120)
+  shortCode         String             @db.VarChar(20)
+  type              String             @db.VarChar(20)
+  hasCommission     Boolean            @default(false)
+  requiresDc        Boolean            @default(false)
+  hasBillNo         Boolean            @default(false)
+  advanceBalance    Decimal            @default(0) @db.Decimal(14, 2)
+  openingBalance    Decimal            @default(0) @db.Decimal(14, 2)
+  invoiceGroup      String?            @db.VarChar(10)
+  notes             String             @default("")
+  isActive          Boolean            @default(true)
+  createdAt         DateTime           @default(now())
+  updatedAt         DateTime           @updatedAt
+  jobs              Job[]
+  payments          Payment[]
   commissionWorkers CommissionWorker[]
-  followUp       CustomerFollowUp?
+  followUp          CustomerFollowUp?
 
   @@index([name])
   @@index([shortCode])
@@ -63,40 +64,41 @@ model WorkType {
 }
 
 model Job {
-  id                        Int       @id @default(autoincrement())
+  id                        Int      @id @default(autoincrement())
   customerId                Int
-  workTypeName              String    @db.VarChar(120)
-  workName                  String?   @db.VarChar(60)
+  workTypeName              String   @db.VarChar(120)
+  workName                  String?  @db.VarChar(60)
   quantity                  Float
-  amount                    Decimal   @db.Decimal(14, 2)
-  commissionAmount          Decimal   @default(0) @db.Decimal(14, 2)
+  amount                    Decimal  @db.Decimal(14, 2)
+  commissionAmount          Decimal  @default(0) @db.Decimal(14, 2)
   commissionWorkerId        Int?
-  commissionWorkerName      String?   @db.VarChar(120)
-  date                      String    @db.VarChar(10)
-  paymentStatus             String?   @db.VarChar(20)
-  paymentMode               String?   @db.VarChar(20)
-  paidAmount                Decimal?  @db.Decimal(14, 2)
-  workMode                  String?   @db.VarChar(20)
-  isSpotWork                Boolean   @default(false)
-  jobCardId                 String?   @db.VarChar(30)
+  commissionWorkerName      String?  @db.VarChar(120)
+  date                      String   @db.VarChar(10)
+  paymentStatus             String?  @db.VarChar(20)
+  paymentMode               String?  @db.VarChar(20)
+  paidAmount                Decimal? @db.Decimal(14, 2)
+  workMode                  String?  @db.VarChar(20)
+  isSpotWork                Boolean  @default(false)
+  jobCardId                 String?  @db.VarChar(30)
   jobCardLine               Int?
-  billNo                    String?   @db.VarChar(40)
-  dcNo                      String?   @db.VarChar(40)
-  vehicleNo                 String?   @db.VarChar(40)
-  dcDate                    String?   @db.VarChar(10)
-  dcApproval       Boolean?
-  rmpHandler       String?   @db.VarChar(20)
-  jobFlowType               String?   @db.VarChar(20)
-  externalDc                Boolean?  @default(false)
-  agentName                 String?   @db.VarChar(120)
-  agentCommissionAmount     Decimal?  @default(0) @db.Decimal(14, 2)
-  agentTdsAmount            Decimal?  @default(0) @db.Decimal(14, 2)
-  agentSettlementPaidAmount Decimal?  @default(0) @db.Decimal(14, 2)
+  billNo                    String?  @db.VarChar(40)
+  dcNo                      String?  @db.VarChar(40)
+  vehicleNo                 String?  @db.VarChar(40)
+  dcDate                    String?  @db.VarChar(10)
+  dcApproval                Boolean?
+  rmpHandler                String?  @db.VarChar(20)
+  jobFlowType               String?  @db.VarChar(20)
+  externalDc                Boolean? @default(false)
+  agentName                 String?  @db.VarChar(120)
+  agentCommissionAmount     Decimal? @default(0) @db.Decimal(14, 2)
+  agentTdsAmount            Decimal? @default(0) @db.Decimal(14, 2)
+  agentSettlementPaidAmount Decimal? @default(0) @db.Decimal(14, 2)
   notes                     String?
-  createdAt                 DateTime  @default(now())
-  updatedAt                 DateTime  @updatedAt
+  createdAt                 DateTime @default(now())
+  updatedAt                 DateTime @updatedAt
 
-  customer Customer @relation(fields: [customerId], references: [id], onDelete: Restrict, onUpdate: Cascade)
+  customer         Customer          @relation(fields: [customerId], references: [id], onDelete: Restrict, onUpdate: Cascade)
+  commissionWorker CommissionWorker? @relation(fields: [commissionWorkerId], references: [id], onDelete: Restrict, onUpdate: Cascade)
 
   @@index([date])
   @@index([customerId, date])
@@ -132,29 +134,39 @@ model CommissionWorker {
   id         Int      @id @default(autoincrement())
   customerId Int
   name       String   @db.VarChar(120)
+  /// Unused: every job's commission goes 100% to the worker tagged on it (see CLAUDE.md).
+  /// Kept because the column is NOT NULL and the API still accepts it.
   shareType  String   @db.VarChar(20)
+  /// Unused, see shareType.
   shareValue Float
   isActive   Boolean  @default(true)
+  /// External agent (their commission is SLW income) rather than a worker (an expense).
+  isAgent    Boolean  @default(false)
   createdAt  DateTime @default(now())
   updatedAt  DateTime @updatedAt
 
   customer Customer @relation(fields: [customerId], references: [id], onDelete: Cascade, onUpdate: Cascade)
+  jobs     Job[]
 
   @@index([customerId])
   @@map("commission_workers")
 }
 
 model CommissionPayment {
-  id         Int      @id @default(autoincrement())
-  workerId   Int
-  workerName String   @db.VarChar(120)
-  customerId Int
-  jobIds     Json
-  amount     Decimal  @db.Decimal(14, 2)
-  date       String   @db.VarChar(10)
-  notes      String?
-  createdAt  DateTime @default(now())
-  updatedAt  DateTime @updatedAt
+  id          Int      @id @default(autoincrement())
+  workerId    Int
+  workerName  String   @db.VarChar(120)
+  customerId  Int
+  jobIds      Json
+  amount      Decimal  @db.Decimal(14, 2)
+  date        String   @db.VarChar(10)
+  notes       String?
+  /// 'worker' = payout of a commission worker; 'agent' = cash paid to an agent on agent work.
+  /// Agent rows have no worker or customer (workerId and customerId are 0) and carry `agentName`.
+  paymentType String   @default("worker") @db.VarChar(10)
+  agentName   String?  @db.VarChar(120)
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
 
   @@index([workerId])
   @@index([customerId])
@@ -179,6 +191,9 @@ model TdsRemittance {
   periodFrom    String   @db.VarChar(10)
   periodTo      String   @db.VarChar(10)
   challanNumber String?  @db.VarChar(60)
+  /// Challan 281: the bank branch's 7-digit BSR code and the challan serial number (26Q columns).
+  bsrCode         String? @db.VarChar(7)
+  challanSerialNo String? @db.VarChar(5)
   notes         String?
   createdAt     DateTime @default(now())
   updatedAt     DateTime @updatedAt
@@ -223,15 +238,16 @@ model ActivityLog {
 
   @@index([createdAt])
   @@index([entityType, createdAt])
+  @@index([entityType, entityId])
   @@map("activity_logs")
 }
 
 model CustomerFollowUp {
-  customerId        Int      @id
-  nextFollowUpDate  String   @db.VarChar(10)
-  notes             String?  @db.VarChar(1000)
-  createdAt         DateTime @default(now())
-  updatedAt         DateTime @updatedAt
+  customerId       Int      @id
+  nextFollowUpDate String   @db.VarChar(10)
+  notes            String?  @db.VarChar(1000)
+  createdAt        DateTime @default(now())
+  updatedAt        DateTime @updatedAt
 
   customer Customer @relation(fields: [customerId], references: [id], onDelete: Cascade, onUpdate: Cascade)
 
