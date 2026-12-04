@@ -21,6 +21,7 @@ import { JobCardDetailsModal } from '@/components/job-card/JobCardDetailsModal';
 import { JobLine, type JobLineState } from './JobLine';
 import { formatCurrency } from '@/lib/currencyUtils';
 import { getLocalDateString } from '@/lib/dateUtils';
+import { describeBillNoJump } from '@/lib/billNoUtils';
 import { groupJobsByCard } from '@/lib/reportUtils';
 import {
   getJobCardPaymentSummary,
@@ -291,6 +292,10 @@ export function JobForm() {
   const suggestedBillNo = nextBillNoQuery.data?.billNo ?? '';
   const lastSuggestedBillNo = useRef('');
   const billNoIsAuto = !isEditMode && suggestedBillNo !== '' && billNo === suggestedBillNo;
+  const billNoJumpWarning =
+    !isEditMode && showRmpHandlerField && !billNoIsAuto
+      ? describeBillNoJump(billNo, suggestedBillNo)
+      : null;
 
   useEffect(() => {
     if (isEditMode) return;
@@ -475,8 +480,8 @@ export function JobForm() {
       }
 
       if (submittedSort.key === 'commission') {
-        const aComm = a.jobs.reduce((sum, job) => sum + (job.commissionAmount || 0), 0);
-        const bComm = b.jobs.reduce((sum, job) => sum + (job.commissionAmount || 0), 0);
+        const aComm = a.jobs.reduce((sum, job) => sum + (Number(job.commissionAmount) || 0), 0);
+        const bComm = b.jobs.reduce((sum, job) => sum + (Number(job.commissionAmount) || 0), 0);
         return (aComm - bComm) * direction;
       }
 
@@ -1569,6 +1574,11 @@ export function JobForm() {
                       maxLength={40}
                       required={showBillNoField}
                     />
+                    {billNoJumpWarning && (
+                      <span className="bill-no-warn" role="status">
+                        {billNoJumpWarning}
+                      </span>
+                    )}
                   </div>
                 )}
                 <button type="button" className="btn-add-line" onClick={handleAddLine}>
@@ -2192,7 +2202,7 @@ export function JobForm() {
                   const firstLine = group.jobs[0];
                   const extra = group.jobs.length - 1;
                   const linesDesc = extra > 0 ? `${firstLine.workTypeName} +${extra}` : firstLine.workTypeName;
-                  const totalComm = group.jobs.reduce((s, j) => s + (j.commissionAmount || 0), 0);
+                  const totalComm = group.jobs.reduce((s, j) => s + (Number(j.commissionAmount) || 0), 0);
 
                   return (
                     <tr

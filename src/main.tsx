@@ -58,6 +58,9 @@ const InvoiceScreen = React.lazy(() =>
 const OwnerReportScreen = React.lazy(() =>
   import('./screens/owner-report/OwnerReportScreen').then((module) => ({ default: module.OwnerReportScreen }))
 );
+const StatementScreen = React.lazy(() =>
+  import('./screens/statement/StatementScreen').then((m) => ({ default: m.StatementScreen }))
+);
 const FollowUpsScreen = React.lazy(() =>
   import('./screens/followups/FollowUpsScreen').then((module) => ({ default: module.FollowUpsScreen }))
 );
@@ -156,6 +159,10 @@ const router = createHashRouter([
       {
         path: '/invoice',
         element: withLazyBoundary('Invoice', <InvoiceScreen />),
+      },
+      {
+        path: '/statement',
+        element: withLazyBoundary('Statement', <StatementScreen />),
       },
       {
         path: '/owner-report',

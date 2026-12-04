@@ -213,6 +213,8 @@ export interface TdsRemittance {
   periodFrom: string;
   periodTo: string;
   challanNumber?: string | null;
+  bsrCode?: string | null;
+  challanSerialNo?: string | null;
   notes?: string | null;
   createdAt?: string;
 }

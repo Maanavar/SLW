@@ -41,6 +41,8 @@ export function TdsLiabilityPanel({ jobs }: TdsLiabilityPanelProps) {
   const [periodFrom, setPeriodFrom] = useState('');
   const [periodTo, setPeriodTo] = useState('');
   const [challanNumber, setChallanNumber] = useState('');
+  const [bsrCode, setBsrCode] = useState('');
+  const [challanSerialNo, setChallanSerialNo] = useState('');
 
   const position = useMemo(() => calculateTdsPosition(jobs, remittances), [jobs, remittances]);
   const unremitted = useMemo(
@@ -58,6 +60,8 @@ export function TdsLiabilityPanel({ jobs }: TdsLiabilityPanelProps) {
     setPeriodFrom('');
     setPeriodTo('');
     setChallanNumber('');
+    setBsrCode('');
+    setChallanSerialNo('');
     setShowForm(false);
   };
 
@@ -76,6 +80,15 @@ export function TdsLiabilityPanel({ jobs }: TdsLiabilityPanelProps) {
       return;
     }
 
+    if (bsrCode.trim() && !/^\d{7}$/.test(bsrCode.trim())) {
+      toast.error('Error', 'BSR code must be 7 digits');
+      return;
+    }
+    if (challanSerialNo.trim() && !/^\d{1,5}$/.test(challanSerialNo.trim())) {
+      toast.error('Error', 'Challan serial no. must be up to 5 digits');
+      return;
+    }
+
     create.mutate(
       {
         amount: parsedAmount,
@@ -83,6 +96,8 @@ export function TdsLiabilityPanel({ jobs }: TdsLiabilityPanelProps) {
         periodFrom,
         periodTo,
         challanNumber: challanNumber.trim() || null,
+        bsrCode: bsrCode.trim() || null,
+        challanSerialNo: challanSerialNo.trim() || null,
         notes: null,
       },
       {
@@ -184,6 +199,26 @@ export function TdsLiabilityPanel({ jobs }: TdsLiabilityPanelProps) {
               onChange={(e) => setChallanNumber(e.target.value)}
             />
           </label>
+          <label className="tds-field">
+            <span>BSR code (optional)</span>
+            <input
+              type="text"
+              inputMode="numeric"
+              value={bsrCode}
+              maxLength={7}
+              onChange={(e) => setBsrCode(e.target.value)}
+            />
+          </label>
+          <label className="tds-field">
+            <span>Challan serial no. (optional)</span>
+            <input
+              type="text"
+              inputMode="numeric"
+              value={challanSerialNo}
+              maxLength={5}
+              onChange={(e) => setChallanSerialNo(e.target.value)}
+            />
+          </label>
           <button
             type="button"
             className="fin-export-btn tds-save"
@@ -231,6 +266,7 @@ export function TdsLiabilityPanel({ jobs }: TdsLiabilityPanelProps) {
                 <th className="text-right">Amount</th>
                 <th>Period covered</th>
                 <th>Challan</th>
+                <th>BSR / serial</th>
                 <th />
               </tr>
             </thead>
@@ -245,6 +281,11 @@ export function TdsLiabilityPanel({ jobs }: TdsLiabilityPanelProps) {
                       {entry.periodFrom} → {entry.periodTo}
                     </td>
                     <td className="color-muted">{entry.challanNumber || '—'}</td>
+                    <td className="color-muted">
+                      {entry.bsrCode || entry.challanSerialNo
+                        ? `${entry.bsrCode || '—'} / ${entry.challanSerialNo || '—'}`
+                        : '—'}
+                    </td>
                     <td className="text-right">
                       <button
                         type="button"

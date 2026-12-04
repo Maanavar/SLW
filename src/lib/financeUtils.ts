@@ -285,9 +285,11 @@ export function calculateCommissionMetrics(
 
   const commissionDue = filtered.reduce((sum, job) => sum + getJobWorkerCommissionExpense(job), 0);
 
+  // Agent payouts are cash paid to an agent on agent work, not worker commission.
+  const workerPayments = commissionPayments.filter((p) => p.paymentType !== 'agent');
   const paymentsInRange = filterByDate
-    ? commissionPayments.filter((p) => p.date >= filterByDate.from && p.date <= filterByDate.to)
-    : commissionPayments;
+    ? workerPayments.filter((p) => p.date >= filterByDate.from && p.date <= filterByDate.to)
+    : workerPayments;
 
   const commissionPaid = paymentsInRange.reduce((sum, p) => sum + (Number(p.amount) || 0), 0);
 

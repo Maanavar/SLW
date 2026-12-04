@@ -12,6 +12,8 @@ import { apiClient } from '@/lib/apiClient';
 import { defaultCustomers, defaultWorkTypes } from '@/lib/seedData';
 import { useDataStore } from '@/stores/dataStore';
 import { useUIStore } from '@/stores/uiStore';
+import { MonthCloseChecklist } from './MonthCloseChecklist';
+import { RecentlyDeleted } from './RecentlyDeleted';
 import './LoggerScreen.css';
 
 type PurgeAction =
@@ -467,12 +469,14 @@ export function LoggerScreen() {
       toast.error('Invalid Duration', 'Override minutes must be between 1 and 240');
       return;
     }
+    const reason = overrideReason.trim();
+    if (reason.length < 5) {
+      toast.error('Reason required', 'Say why the lock is being lifted (at least 5 characters)');
+      return;
+    }
     setLockBusy(true);
     try {
-      await apiClient.setMonthLockOverride({
-        minutes,
-        reason: overrideReason.trim() ? overrideReason.trim() : null,
-      });
+      await apiClient.setMonthLockOverride({ minutes, reason });
       toast.success('Override Enabled', `Month lock override enabled for ${minutes} minutes`);
       setOverrideReason('');
       await Promise.all([loadAdminOps(), loadLogs()]);
@@ -513,16 +517,22 @@ export function LoggerScreen() {
   };
 
   const runRestoreBackup = async (backup: BackupListItem) => {
-    const confirmed = window.confirm(
-      `Restore backup "${backup.fileName}"?\n\nThis will replace current operational data.`
-    );
-    if (!confirmed) {
+    const reason = window
+      .prompt(
+        `Restore backup "${backup.fileName}"?\n\nThis replaces all current operational data (the current state is saved first). Type the reason:`
+      )
+      ?.trim();
+    if (reason === undefined) {
+      return;
+    }
+    if (reason.length < 5) {
+      toast.error('Reason required', 'Say why you are restoring (at least 5 characters)');
       return;
     }
 
     setBackupActionKey(backup.fileName);
     try {
-      await apiClient.restoreBackup(backup.fileName);
+      await apiClient.restoreBackup(backup.fileName, reason);
       toast.success('Restore Complete', `Restored from ${backup.fileName}`);
       await Promise.all([refreshData(), loadAdminOps(), loadLogs()]);
     } catch (error) {
@@ -838,11 +848,19 @@ export function LoggerScreen() {
         />
         </div>
 
+        <RecentlyDeleted />
+
         <section className="lgr-admin-panel">
           <h3>Month Lock + Admin Override</h3>
           <p>
             Lock completed months to prevent accidental edits/deletes. Use time-bound override only when corrections are required.
           </p>
+          <MonthCloseChecklist
+            monthKey={lockMonthKey}
+            lockedMonthKeys={monthLockState?.locks.map((lock) => lock.monthKey) ?? []}
+            latestBackupAt={backups[0]?.createdAt ?? null}
+            onPickMonth={setLockMonthKey}
+          />
           <div className="lgr-admin-grid">
             <div className="lgr-admin-block">
               <label className="logger-modal-label" htmlFor="lock-month-input">
@@ -892,7 +910,7 @@ export function LoggerScreen() {
                 onChange={(event) => setOverrideMinutes(event.target.value)}
               />
               <label className="logger-modal-label" htmlFor="override-reason-input">
-                Override Reason (optional)
+                Override Reason (required)
               </label>
               <input
                 id="override-reason-input"

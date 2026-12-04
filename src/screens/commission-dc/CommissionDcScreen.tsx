@@ -162,7 +162,11 @@ export function CommissionDcScreen() {
   } = useDataStore();
   const { data: customers = [] } = useCustomersQuery();
   const { data: commissionWorkers = [] } = useCommissionWorkersQuery();
-  const { data: commissionPayments = [] } = useCommissionPaymentsQuery();
+  const { data: allCommissionPayments = [] } = useCommissionPaymentsQuery();
+  const commissionPayments = useMemo(
+    () => allCommissionPayments.filter((p) => p.paymentType !== 'agent'),
+    [allCommissionPayments],
+  );
   const toast = useToast();
   const today = getLocalDateString(new Date());
 
@@ -464,8 +468,8 @@ export function CommissionDcScreen() {
 
   // Agent payment records (from commissionPayments with paymentType === 'agent')
   const agentPaymentRecords = useMemo(
-    () => commissionPayments.filter(p => p.paymentType === 'agent').sort((a, b) => b.date.localeCompare(a.date)),
-    [commissionPayments],
+    () => allCommissionPayments.filter(p => p.paymentType === 'agent').sort((a, b) => b.date.localeCompare(a.date)),
+    [allCommissionPayments],
   );
 
   // Per-agent total paid from payment records (for breakdown context)
@@ -473,7 +477,7 @@ export function CommissionDcScreen() {
     const map = new Map<string, number>();
     agentPaymentRecords.forEach(p => {
       const name = p.agentName || p.workerName;
-      map.set(name, (map.get(name) ?? 0) + p.amount);
+      map.set(name, (map.get(name) ?? 0) + (Number(p.amount) || 0));
     });
     return map;
   }, [agentPaymentRecords]);
@@ -643,7 +647,7 @@ export function CommissionDcScreen() {
     setIsApSubmitting(true);
     try {
       await addCommissionPayment({
-        workerId: -1,
+        workerId: 0,
         workerName: apAgent,
         customerId: 0,
         jobIds: [],

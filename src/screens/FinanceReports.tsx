@@ -75,7 +75,11 @@ export function FinanceReports() {
   const resolvedJobs = useResolvedJobs();
   const { data: customers = [] } = useCustomersQuery();
   const { data: commissionWorkers = [] } = useCommissionWorkersQuery();
-  const { data: commissionPayments = [] } = useCommissionPaymentsQuery();
+  const { data: allCommissionPayments = [] } = useCommissionPaymentsQuery();
+  const commissionPayments = useMemo(
+    () => allCommissionPayments.filter((p) => p.paymentType !== 'agent'),
+    [allCommissionPayments],
+  );
   const [searchParams] = useSearchParams();
   const [activeTab, setActiveTab] = useState<ReportTab>(() => {
     return mapQueryTab(searchParams.get('tab')) ?? 'revenue';

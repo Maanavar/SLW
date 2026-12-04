@@ -1,0 +1,197 @@
+.stmt-screen {
+  padding: 24px;
+  display: flex;
+  flex-direction: column;
+  gap: 18px;
+  overflow-y: auto;
+  height: 100%;
+  background: var(--bg);
+}
+
+.stmt-controls {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  gap: 14px;
+}
+
+.stmt-title {
+  flex-basis: 100%;
+  margin: 0;
+  font-size: 20px;
+  color: var(--text);
+}
+
+.stmt-field {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.stmt-field-wide {
+  min-width: 280px;
+}
+
+.stmt-label {
+  font-size: 11.5px;
+  font-weight: 500;
+  color: var(--text-muted);
+}
+
+.stmt-print-btn {
+  height: 34px;
+  padding: 0 14px;
+  border-radius: 8px;
+  border: 1px solid var(--border);
+  background: var(--accent-soft);
+  color: var(--accent-text);
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.stmt-print-btn:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
+.stmt-empty {
+  color: var(--text-muted);
+  margin: 0;
+}
+
+.stmt-doc {
+  background: var(--bg-elev);
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  padding: 22px 26px;
+  max-width: 980px;
+}
+
+.stmt-doc-head {
+  display: flex;
+  justify-content: space-between;
+  gap: 16px;
+  margin-bottom: 16px;
+}
+
+.stmt-company {
+  font-size: 18px;
+  font-weight: 700;
+  color: var(--text);
+}
+
+.stmt-doc-title {
+  font-size: 13px;
+  color: var(--text-muted);
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+}
+
+.stmt-doc-meta {
+  text-align: right;
+  font-size: 13px;
+  color: var(--text);
+}
+
+.stmt-customer {
+  font-size: 15px;
+  font-weight: 600;
+}
+
+.stmt-muted {
+  color: var(--text-muted);
+}
+
+.stmt-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 12.5px;
+  color: var(--text);
+}
+
+.stmt-table th,
+.stmt-table td {
+  padding: 6px 8px;
+  border-bottom: 1px solid var(--border);
+  text-align: left;
+  vertical-align: top;
+}
+
+.stmt-table th {
+  font-size: 11px;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: var(--text-muted);
+}
+
+.stmt-table .stmt-num {
+  text-align: right;
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
+
+.stmt-bf td,
+.stmt-table tfoot td {
+  font-weight: 600;
+}
+
+.stmt-table tfoot td {
+  border-top: 2px solid var(--border);
+  border-bottom: none;
+}
+
+.stmt-note {
+  margin: 14px 0 0;
+  font-size: 11px;
+  color: var(--text-muted);
+}
+
+@media print {
+  .sidebar,
+  .top-header,
+  .mobile-nav,
+  .mobile-drawer-backdrop,
+  .toast-container,
+  .stmt-no-print {
+    display: none !important;
+  }
+
+  .app-container,
+  .app-main,
+  .app-content {
+    display: block !important;
+    width: 100% !important;
+    margin: 0 !important;
+    padding: 0 !important;
+    overflow: visible !important;
+    height: auto !important;
+    min-height: unset !important;
+    max-height: unset !important;
+  }
+
+  .stmt-screen {
+    display: block;
+    padding: 0;
+    overflow: visible;
+    height: auto;
+    background: #fff;
+  }
+
+  .stmt-doc {
+    border: none;
+    border-radius: 0;
+    padding: 12mm 14mm;
+    max-width: 100%;
+    background: #fff;
+    color: #111;
+  }
+
+  .stmt-doc *,
+  .stmt-table {
+    color: #111 !important;
+  }
+
+  .stmt-table tr {
+    break-inside: avoid;
+  }
+}

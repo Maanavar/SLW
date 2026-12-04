@@ -19,6 +19,7 @@
 } from '@/types';
 import type { RmpHandler } from '@/constants/domain';
 import ENV from './envConfig';
+import type { DeletedItem } from '@/hooks/useRecentlyDeletedQuery';
 
 type RequestOptions = RequestInit & { timeoutMs?: number };
 
@@ -407,6 +408,9 @@ export const apiClient = {
       method: 'DELETE',
     }),
 
+  getRecentlyDeleted: () => request<DeletedItem[]>('/recently-deleted'),
+  restoreDeleted: (logId: number) =>
+    request<unknown>(`/recently-deleted/${logId}/restore`, { method: 'POST' }),
   getTdsRemittances: () => request<TdsRemittance[]>('/tds-remittances'),
   createTdsRemittance: (payload: Omit<TdsRemittance, 'id' | 'createdAt'>) =>
     request<TdsRemittance>('/tds-remittances', {
@@ -471,7 +475,7 @@ export const apiClient = {
     request<void>(`/admin/month-locks/${monthKey}`, {
       method: 'DELETE',
     }),
-  setMonthLockOverride: (payload: { minutes: number; reason?: string | null }) =>
+  setMonthLockOverride: (payload: { minutes: number; reason: string }) =>
     request('/admin/month-locks/override', {
       method: 'POST',
       body: JSON.stringify(payload),
@@ -488,9 +492,9 @@ export const apiClient = {
       method: 'POST',
       body: JSON.stringify({}),
     }),
-  restoreBackup: (fileName: string) =>
+  restoreBackup: (fileName: string, reason: string) =>
     request<{ ok: boolean; restoredFile: string }>('/admin/backups/restore', {
       method: 'POST',
-      body: JSON.stringify({ fileName }),
+      body: JSON.stringify({ fileName, reason }),
     }),
 };

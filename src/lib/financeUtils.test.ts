@@ -113,6 +113,18 @@ describe('financeUtils', () => {
     expect(metrics.commissionOutstanding).toBe(40);
   });
 
+  it('does not count agent payouts as worker commission paid', () => {
+    const jobs: Job[] = [createJob({ id: 1, commissionAmount: 120, commissionWorkerId: 10, customerId: 1 })];
+    const payments: CommissionPayment[] = [
+      { id: 1, workerId: 10, workerName: 'Ravi', customerId: 1, jobIds: [], amount: '80' as unknown as number, date: '2026-05-03' },
+      { id: 2, workerId: 0, workerName: 'Agent A', customerId: 0, jobIds: [], amount: 5000, date: '2026-05-04', paymentType: 'agent', agentName: 'Agent A' },
+    ];
+
+    const metrics = calculateCommissionMetrics(jobs, payments);
+    expect(metrics.commissionPaid).toBe(80);
+    expect(metrics.commissionOutstanding).toBe(40);
+  });
+
   it('summarizes worker commissions from jobs and payments', () => {
     const jobs: Job[] = [
       createJob({ id: 1, commissionAmount: 100, commissionWorkerId: 10, customerId: 1 }),
