@@ -33,8 +33,13 @@ export async function cacheSet(key: string, value: string): Promise<void> {
 export async function cacheInvalidatePrefix(prefix: string): Promise<void> {
   if (!redis) return;
   try {
-    const keys = await redis.keys(`${prefix}:*`);
-    if (keys.length > 0) await redis.del(...keys);
+    // SCAN, not KEYS: KEYS walks the whole keyspace in one blocking call.
+    let cursor = '0';
+    do {
+      const [next, keys] = await redis.scan(cursor, 'MATCH', `${prefix}:*`, 'COUNT', 200);
+      cursor = next;
+      if (keys.length > 0) await redis.del(...keys);
+    } while (cursor !== '0');
   } catch {
     // ignore
   }

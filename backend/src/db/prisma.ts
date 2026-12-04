@@ -1,5 +1,6 @@
 import { PrismaClient } from '@prisma/client';
 import { isDevelopment } from '../config/env';
+import '../lib/decimalJson';
 
 declare global {
   // eslint-disable-next-line no-var
