@@ -18,6 +18,14 @@ import {
   assertDateMutationAllowed,
   assertDatesMutationAllowed,
 } from '../services/monthLockService';
+import {
+  RMP_CUSTOMER_WHERE,
+  RMP_HANDLER_NAMES,
+  getNextRmpBillNo,
+  isRmpCustomerRecord,
+} from '../services/rmpBillNoService';
+import { assertRmpDcNotDuplicated } from '../services/rmpDcService';
+import { deleteAllJobCardPhotos, deleteJobCardPhotoIfCardEmpty } from '../services/jobCardPhotoService';
 
 const localDateSchema = z.string().refine(isLocalDateString, {
   message: 'Date must be in YYYY-MM-DD format.',
@@ -85,7 +93,7 @@ async function assertBillNoConstraints(params: {
 
   const customer = await prisma.customer.findUnique({
     where: { id: customerId },
-    select: { id: true, hasBillNo: true },
+    select: { id: true, hasBillNo: true, shortCode: true, name: true },
   });
 
   if (!customer) {
@@ -103,6 +111,8 @@ async function assertBillNoConstraints(params: {
   const duplicate = await prisma.job.findFirst({
     where: {
       billNo,
+      // RMP's bill book is separate: an RMP bill may share a number with another client's.
+      customer: isRmpCustomerRecord(customer) ? RMP_CUSTOMER_WHERE : { NOT: RMP_CUSTOMER_WHERE },
       ...(excludeJobId ? { id: { not: excludeJobId } } : {}),
       ...(jobCardId
         ? {
@@ -210,6 +220,19 @@ router.get(
   })
 );
 
+const nextBillNoQuerySchema = z.object({
+  handler: z.enum(RMP_HANDLER_NAMES),
+});
+
+router.get(
+  '/next-bill-no',
+  asyncHandler(async (req, res) => {
+    const { handler } = nextBillNoQuerySchema.parse(req.query);
+    const billNo = await getNextRmpBillNo(handler);
+    res.json({ billNo });
+  })
+);
+
 router.get(
   '/:id',
   asyncHandler(async (req, res) => {
@@ -238,6 +261,12 @@ router.post(
     await assertBillNoConstraints({
       customerId: payload.customerId,
       billNo,
+      jobCardId,
+    });
+    await assertRmpDcNotDuplicated({
+      customerId: payload.customerId,
+      dcNo: payload.dcNo,
+      dcDate: payload.dcDate,
       jobCardId,
     });
 
@@ -325,6 +354,19 @@ router.post(
       });
     }
 
+    const checkedDcCards = new Set<string>();
+    for (const job of preparedJobs) {
+      const key = `${job.jobCardId ?? ''}|${job.dcNo ?? ''}|${job.dcDate ?? ''}`;
+      if (checkedDcCards.has(key)) continue;
+      checkedDcCards.add(key);
+      await assertRmpDcNotDuplicated({
+        customerId: job.customerId,
+        dcNo: job.dcNo,
+        dcDate: job.dcDate,
+        jobCardId: job.jobCardId,
+      });
+    }
+
     const created = await prisma.$transaction(
       preparedJobs.map((jobData) =>
         prisma.job.create({
@@ -387,6 +429,18 @@ router.put(
       jobCardId: effectiveJobCardId,
       excludeJobId: existing.id,
     });
+    // Checked only when the DC changes, so cards saved before this rule stay editable.
+    const effectiveDcNo = payload.dcNo !== undefined ? payload.dcNo : existing.dcNo;
+    const effectiveDcDate = payload.dcDate !== undefined ? payload.dcDate : existing.dcDate;
+    if ((effectiveDcNo ?? null) !== (existing.dcNo ?? null) || (effectiveDcDate ?? null) !== (existing.dcDate ?? null)) {
+      await assertRmpDcNotDuplicated({
+        customerId: effectiveCustomerId,
+        dcNo: effectiveDcNo,
+        dcDate: effectiveDcDate,
+        jobCardId: effectiveJobCardId,
+        excludeJobId: existing.id,
+      });
+    }
 
     const updated = await prisma.job.update({
       where: { id: jobId },
@@ -431,6 +485,7 @@ router.delete(
     await prisma.job.delete({
       where: { id: jobId },
     });
+    await deleteJobCardPhotoIfCardEmpty(existing.jobCardId);
 
     await createActivityLog({
       actor,
@@ -459,6 +514,7 @@ router.delete(
     const actor = getActorFromRequest(req);
     await assertBulkMutationAllowed('jobs', 'Bulk delete of jobs');
     const deleted = await prisma.job.deleteMany({});
+    await deleteAllJobCardPhotos();
 
     await createActivityLog({
       actor,

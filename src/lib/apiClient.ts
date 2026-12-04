@@ -9,14 +9,18 @@
   Expense,
   FollowUpOverview,
   Job,
+  JobCardPhoto,
   MonthLockStateResponse,
+  PhotoUpload,
+  RmpBillScanResult,
   Payment,
   TdsRemittance,
   WorkType,
 } from '@/types';
+import type { RmpHandler } from '@/constants/domain';
 import ENV from './envConfig';
 
-type RequestOptions = RequestInit;
+type RequestOptions = RequestInit & { timeoutMs?: number };
 
 interface LogsResponse {
   total: number;
@@ -175,9 +179,10 @@ function getErrorMessage(body: unknown, status: number): string {
   return `Request failed (${status})`;
 }
 
-async function request<T = void>(path: string, options: RequestOptions = {}): Promise<T> {
+async function request<T = void>(path: string, requestOptions: RequestOptions = {}): Promise<T> {
+  const { timeoutMs = ENV.apiTimeout, ...options } = requestOptions;
   const controller = new AbortController();
-  const timeoutId = window.setTimeout(() => controller.abort(), ENV.apiTimeout);
+  const timeoutId = window.setTimeout(() => controller.abort(), timeoutMs);
 
   try {
     const headers = new Headers(options.headers || {});
@@ -210,7 +215,7 @@ async function request<T = void>(path: string, options: RequestOptions = {}): Pr
     return body as T;
   } catch (error) {
     if (error instanceof DOMException && error.name === 'AbortError') {
-      throw new Error(`Request timeout after ${ENV.apiTimeout}ms`);
+      throw new Error(`Request timeout after ${timeoutMs}ms`);
     }
     throw error;
   } finally {
@@ -282,6 +287,24 @@ export const apiClient = {
   getJobs: (params?: CustomerScopedParams) => request<Job[]>(appendQuery('/jobs', params ?? {})),
   getJobsPage: (params?: CustomerScopedParams & PaginationParams) =>
     request<PaginatedResponse<Job>>(appendQuery('/jobs/page', params ?? {})),
+  getScanStatus: () => request<{ mode: 'claude' | 'offline' }>('/job-card-photos/scan-status'),
+  // Reading a handwritten slip takes far longer than a normal request.
+  scanRmpBill: (photo: PhotoUpload) =>
+    request<RmpBillScanResult>('/job-card-photos/scan-rmp', {
+      method: 'POST',
+      body: JSON.stringify(photo),
+      timeoutMs: 120_000,
+    }),
+  getJobCardPhoto: (jobCardId: string) =>
+    request<{ photo: JobCardPhoto | null }>(`/job-card-photos/${encodeURIComponent(jobCardId)}`),
+  saveJobCardPhoto: (jobCardId: string, photo: PhotoUpload) =>
+    request<{ jobCardId: string; bytes: number }>(`/job-card-photos/${encodeURIComponent(jobCardId)}`, {
+      method: 'PUT',
+      body: JSON.stringify(photo),
+      timeoutMs: 60_000,
+    }),
+  getNextRmpBillNo: (handler: RmpHandler) =>
+    request<{ billNo: string }>(appendQuery('/jobs/next-bill-no', { handler })),
   createJob: (payload: Omit<Job, 'id' | 'createdAt'>) =>
     request<Job>('/jobs', {
       method: 'POST',

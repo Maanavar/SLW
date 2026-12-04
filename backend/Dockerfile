@@ -26,4 +26,6 @@ COPY --from=build /app/dist ./dist
 
 EXPOSE 3000
 
-CMD ["node", "dist/src/index.js"]
+# Apply pending migrations before serving. `migrate deploy` only runs new migration files and
+# never resets data; if it fails the container exits instead of serving an outdated schema.
+CMD ["sh", "-c", "npx prisma migrate deploy && exec node dist/src/index.js"]

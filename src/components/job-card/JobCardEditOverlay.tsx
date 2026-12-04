@@ -11,7 +11,7 @@ import {
   isWwCustomer as isWwCustomerLabel,
 } from '@/constants/customers';
 import type { Customer, Job } from '@/types';
-import { RMP_HANDLERS, type RmpHandler } from '@/constants/domain';
+import { RMP_HANDLERS, type RmpHandler, workerMatchesRmpHandler } from '@/constants/domain';
 import { JobLine, type JobLineState } from '@/screens/jobs/JobLine';
 import './JobCardEditOverlay.css';
 
@@ -143,7 +143,7 @@ export function JobCardEditOverlay({ isOpen, jobs: jobsProp, onClose, onSave }: 
   useEffect(() => {
     if (!showRmpHandlerField || !rmpHandler || !useWorkerCommission) return;
     const matched = sortedCommissionWorkers.find(
-      (w) => w.name.trim().toLowerCase() === rmpHandler.toLowerCase()
+      (w) => workerMatchesRmpHandler(w.name, rmpHandler)
     );
     if (matched) setCardCommissionWorker(matched);
   }, [rmpHandler, showRmpHandlerField, sortedCommissionWorkers, useWorkerCommission]);

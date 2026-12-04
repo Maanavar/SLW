@@ -296,3 +296,38 @@ export interface BackupScheduleSettings {
   enabled: boolean;
   scheduleTime: string;
 }
+
+export type RmpBillScanField =
+  | 'dcNo'
+  | 'date'
+  | 'vehicleNo'
+  | 'vehicleModel'
+  | 'roNo'
+  | 'lines'
+  | 'handler';
+
+export interface RmpBillScanResult {
+  source: 'claude' | 'offline';
+  notice: string | null;
+  dcNo: string | null;
+  date: string | null;
+  vehicleNo: string | null;
+  vehicleModel: string | null;
+  roNo: string | null;
+  lines: Array<{ text: string; workTypeName: string | null; quantity: number }>;
+  handler: 'Bhai' | 'Raja' | 'Boopathy' | null;
+  handlerReason: string;
+  uncertainFields: RmpBillScanField[];
+}
+
+export interface PhotoUpload {
+  mediaType: 'image/jpeg' | 'image/png';
+  dataBase64: string;
+}
+
+export interface JobCardPhoto {
+  jobCardId: string;
+  mimeType: string;
+  dataBase64: string;
+  createdAt: string;
+}

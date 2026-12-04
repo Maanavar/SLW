@@ -1,10 +1,18 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import type { FormEvent } from 'react';
 import { useDataStore } from '@/stores/dataStore';
 import { useResolvedJobs } from '@/hooks/useResolvedJobs';
 import { useCardCollection } from '@/hooks/useCardCollection';
 import { useCustomersQuery } from '@/hooks/useCustomersQuery';
 import { useWorkTypesQuery } from '@/hooks/useWorkTypesQuery';
+import { useNextRmpBillNoQuery } from '@/hooks/useNextRmpBillNoQuery';
+import {
+  useSaveJobCardPhotoMutation,
+  useScanRmpBillMutation,
+  useScanStatusQuery,
+} from '@/hooks/useJobCardPhotoQuery';
+import { DcPhotoViewer } from '@/components/job-card/DcPhotoViewer';
+import { preparePhotoForUpload, type PreparedPhoto } from '@/lib/imageUtils';
 import { useToast } from '@/hooks/useToast';
 import { SearchableSelect } from '@/components/ui/SearchableSelect';
 import { StatusBadge } from '@/components/ui/Badge';
@@ -27,8 +35,8 @@ import {
   isWagenAutosCustomerLabel,
   isWwCustomer as isWwCustomerLabel,
 } from '@/constants/customers';
-import type { CommissionWorker, Customer, Job } from '@/types';
-import { RMP_HANDLERS, type RmpHandler } from '@/constants/domain';
+import type { CommissionWorker, Customer, Job, RmpBillScanField, RmpBillScanResult } from '@/types';
+import { RMP_HANDLERS, type RmpHandler, workerMatchesRmpHandler } from '@/constants/domain';
 import './JobForm.css';
 
 function generateJobCardId(jobDate: string, existingJobs: Job[]) {
@@ -111,6 +119,23 @@ function isPristineJobLine(line: JobLineState) {
   );
 }
 
+const SCAN_FIELD_LABELS: Record<RmpBillScanField, string> = {
+  dcNo: 'DC no',
+  date: 'Date',
+  vehicleNo: 'Vehicle no',
+  vehicleModel: 'Model',
+  roNo: 'RO no',
+  lines: 'Work lines',
+  handler: 'Handler',
+};
+
+function buildScanNote(scan: RmpBillScanResult | null): string {
+  if (!scan) return '';
+  return [scan.vehicleModel && `Model: ${scan.vehicleModel}`, scan.roNo && `RO: ${scan.roNo}`]
+    .filter(Boolean)
+    .join(' · ');
+}
+
 export function JobForm() {
   const { getCustomer, jobs: rawJobs, addJobsBulk, updateJob, deleteJob, getCommissionWorkersForCustomer, addCustomer, addWorkType } = useDataStore();
   const jobs = useResolvedJobs();
@@ -161,6 +186,13 @@ export function JobForm() {
   const [editingJobIds, setEditingJobIds] = useState<number[]>([]);
   const [cardCommissionWorker, setCardCommissionWorker] = useState<CommissionWorker | null>(null);
   const [cardTotalCommission, setCardTotalCommission] = useState('');
+  const [scannedPhoto, setScannedPhoto] = useState<PreparedPhoto | null>(null);
+  const [scanReview, setScanReview] = useState<RmpBillScanResult | null>(null);
+  const [isScanPhotoOpen, setIsScanPhotoOpen] = useState(false);
+  const scanInputRef = useRef<HTMLInputElement>(null);
+  const scanMutation = useScanRmpBillMutation();
+  const [scanError, setScanError] = useState<string | null>(null);
+  const savePhotoMutation = useSaveJobCardPhotoMutation();
   const [submittedSort, setSubmittedSort] = useState<{ key: SubmittedSortKey; order: 'asc' | 'desc' }>(
     { key: 'finalBill', order: 'desc' }
   );
@@ -228,7 +260,7 @@ export function JobForm() {
   useEffect(() => {
     if (!showRmpHandlerField || !rmpHandler || !useWorkerCommission) return;
     const matched = sortedCommissionWorkers.find(
-      (w) => w.name.trim().toLowerCase() === rmpHandler.toLowerCase()
+      (w) => workerMatchesRmpHandler(w.name, rmpHandler)
     );
     if (matched) setCardCommissionWorker(matched);
   }, [rmpHandler, showRmpHandlerField, sortedCommissionWorkers, useWorkerCommission]);
@@ -236,6 +268,55 @@ export function JobForm() {
   useEffect(() => {
     if (!showRmpHandlerField) setRmpHandler(null);
   }, [showRmpHandlerField]);
+
+  const scanStatusQuery = useScanStatusQuery(showRmpHandlerField && !isEditMode);
+  const scanMode = scanStatusQuery.data?.mode ?? null;
+
+  // Same DC number on the same date is the same vehicle job; the backend refuses it too.
+  const duplicateDcJob = useMemo(() => {
+    const trimmedDcNo = dcNo.trim();
+    if (!showRmpHandlerField || !selectedCustomer || !trimmedDcNo || !dcDate) return null;
+    return (
+      rawJobs.find(
+        (job) =>
+          job.customerId === selectedCustomer.id &&
+          (job.dcNo || '').trim() === trimmedDcNo &&
+          job.dcDate === dcDate &&
+          !editingJobIds.includes(job.id)
+      ) ?? null
+    );
+  }, [showRmpHandlerField, selectedCustomer, dcNo, dcDate, rawJobs, editingJobIds]);
+
+  const nextBillNoQuery = useNextRmpBillNoQuery(rmpHandler, showRmpHandlerField && !isEditMode);
+  const suggestedBillNo = nextBillNoQuery.data?.billNo ?? '';
+  const lastSuggestedBillNo = useRef('');
+  const billNoIsAuto = !isEditMode && suggestedBillNo !== '' && billNo === suggestedBillNo;
+
+  useEffect(() => {
+    if (isEditMode) return;
+    const previous = lastSuggestedBillNo.current;
+    lastSuggestedBillNo.current = suggestedBillNo;
+    // Only replace a number the form filled in itself; one the user typed stays.
+    setBillNo((current) => {
+      if (current.trim() && current !== previous) return current;
+      return suggestedBillNo;
+    });
+  }, [suggestedBillNo, isEditMode]);
+
+  useEffect(() => {
+    if (!showRmpHandlerField || !showDcFields || isEditMode || dcApproval) return;
+    setDcDate((prev) => prev || jobDate);
+  }, [showRmpHandlerField, showDcFields, isEditMode, dcApproval, jobDate]);
+
+  const handleJobDateChange = (nextDate: string) => {
+    // RMP DC date follows the job date until the user picks a different DC date.
+    // A DC date read off the slip is fixed: the job date may move earlier, the DC date may not.
+    const dcDateFromSlip = Boolean(scanReview?.date) && dcDate === scanReview?.date;
+    if (showRmpHandlerField && showDcFields && !dcApproval && !dcDateFromSlip && (!dcDate || dcDate === jobDate)) {
+      setDcDate(nextDate);
+    }
+    setJobDate(nextDate);
+  };
 
   useEffect(() => {
     if (!showAgentFlowFields) {
@@ -581,6 +662,19 @@ export function JobForm() {
       return;
     }
 
+    if (duplicateDcJob && !isEditMode) {
+      toast.error(
+        'Error',
+        `DC ${dcNo.trim()} dated ${dcDate} is already on job card ${duplicateDcJob.jobCardId ?? duplicateDcJob.id}`
+      );
+      return;
+    }
+
+    if (!isEditMode && showRmpHandlerField && dcDate && jobDate > dcDate) {
+      toast.error('Error', 'Job date cannot be after the DC date');
+      return;
+    }
+
     if (showDcFields && !dcNo.trim() && !dcApproval) {
       toast.error('Error', 'For DC customers, enter DC Number or mark DC waived');
       return;
@@ -766,6 +860,22 @@ export function JobForm() {
         toast.success('Success', `JobCard ${jobCardId} created with ${newJobs.length} line(s)`);
 
         await settleExcess(jobCardId, enteredPaidAmount);
+
+        if (scannedPhoto && showRmpHandlerField) {
+          const photoPayload = {
+            jobCardId,
+            photo: { mediaType: scannedPhoto.mediaType, dataBase64: scannedPhoto.dataBase64 },
+          };
+          try {
+            await savePhotoMutation.mutateAsync(photoPayload).catch(() =>
+              // One retry: a dropped mobile connection is the usual cause.
+              savePhotoMutation.mutateAsync(photoPayload)
+            );
+          } catch (photoError) {
+            const photoMsg = photoError instanceof Error ? photoError.message : 'Please try again.';
+            toast.error('DC photo not saved', `Job card ${jobCardId} is saved, but its DC photo was not. ${photoMsg}`);
+          }
+        }
       }
 
       // Reset form (keep current date per design spec)
@@ -781,6 +891,8 @@ export function JobForm() {
       setDcDate('');
       setDcApproval(false);
       setRmpHandler(null);
+      setScannedPhoto(null);
+      setScanReview(null);
       setJobFlowType('slw_work');
       setExternalDc(false);
       setAgentName('');
@@ -794,14 +906,80 @@ export function JobForm() {
       console.error('Error saving job:', error);
       const msg = error instanceof Error ? error.message : null;
       toast.error('Error', msg || `Failed to ${isEditMode ? 'update' : 'create'} job. Please try again.`);
+      // Someone else may have taken the suggested bill number; fetch the next free one.
+      if (!isEditMode) void nextBillNoQuery.refetch();
     } finally {
       setIsSubmitting(false);
+    }
+  };
+
+  const applyScanResult = (scan: RmpBillScanResult) => {
+    if (scan.dcNo) setDcNo(scan.dcNo);
+    if (scan.vehicleNo) setVehicleNo(scan.vehicleNo);
+    if (scan.date) {
+      setDcDate(scan.date);
+      if (scan.date <= today) setJobDate(scan.date);
+    }
+    setDcApproval(false);
+    setJobFlowType('slw_work');
+    if (scan.handler) setRmpHandler(scan.handler);
+
+    const scanNote = buildScanNote(scan);
+    const previousScanNote = buildScanNote(scanReview);
+    if (scanNote) {
+      setNotes((prev) => (!prev.trim() || prev === previousScanNote ? scanNote : `${prev.trim()} · ${scanNote}`));
+    }
+
+    if (scan.lines.length > 0) {
+      const scannedLines = scan.lines.map((line) => ({
+        ...createEmptyJobLine(),
+        workType: workTypes.find((workType) => workType.name === line.workTypeName) ?? null,
+        quantity: line.quantity,
+      }));
+      // Lines the user already priced are kept; untouched ones are replaced by the slip's lines.
+      setJobLines((prev) =>
+        prev.some((line) => (line.amount || '').trim()) ? [...prev, ...scannedLines] : scannedLines
+      );
+    }
+  };
+
+  const handleScanFile = async (file: File) => {
+    setScanError(null);
+    try {
+      const photo = await preparePhotoForUpload(file);
+      const scan = await scanMutation.mutateAsync({
+        mediaType: photo.mediaType,
+        dataBase64: photo.dataBase64,
+      });
+      applyScanResult(scan);
+      setScannedPhoto(photo);
+      setScanReview(scan);
+      if (scan.source === 'offline') {
+        if (scan.dcNo) {
+          toast.success('DC no read', `DC ${scan.dcNo}. Fill in the rest by hand.`);
+        } else {
+          toast.info('DC no not found', 'The photo is kept. Type the DC number and the rest by hand.');
+        }
+      } else if (scan.uncertainFields.length > 0) {
+        toast.info(
+          'DC read: please check',
+          scan.uncertainFields.map((field) => SCAN_FIELD_LABELS[field]).join(', ')
+        );
+      } else {
+        toast.success('DC read', 'Check the card, then enter amounts and commission.');
+      }
+    } catch (error) {
+      const msg = error instanceof Error ? error.message : 'Please try again.';
+      setScanError(msg);
+      toast.error('Could not read the DC', msg);
     }
   };
 
   const handleEditCard = (card?: typeof selectedTodayCard) => {
     const cardToEdit = card || selectedTodayCard;
     if (!cardToEdit) return;
+    setScannedPhoto(null);
+    setScanReview(null);
 
     const editCustomer = getCustomer(cardToEdit.primary.customerId) || null;
     const editWorkers = editCustomer ? getCommissionWorkersForCustomer(editCustomer.id) : [];
@@ -1030,6 +1208,8 @@ export function JobForm() {
     setDcDate('');
     setDcApproval(false);
     setRmpHandler(null);
+    setScannedPhoto(null);
+    setScanReview(null);
     setJobFlowType('slw_work');
     setAgentName('');
     setAgentCommissionAmount('');
@@ -1231,7 +1411,7 @@ export function JobForm() {
                   type="date"
                   className="form-input"
                   value={jobDate}
-                  onChange={(e) => setJobDate(e.target.value)}
+                  onChange={(e) => handleJobDateChange(e.target.value)}
                   max={today}
                   required
                 />
@@ -1267,6 +1447,108 @@ export function JobForm() {
               </div>
             )}
 
+            {showRmpHandlerField && !isEditMode && (
+              <div className="dc-scan-panel">
+                <input
+                  ref={scanInputRef}
+                  type="file"
+                  accept="image/*"
+                  hidden
+                  onChange={(e) => {
+                    const file = e.target.files?.[0];
+                    e.target.value = '';
+                    if (file) void handleScanFile(file);
+                  }}
+                />
+                <div className="dc-scan-head">
+                  <button
+                    type="button"
+                    className="btn-scan-dc"
+                    onClick={() => scanInputRef.current?.click()}
+                    disabled={scanMutation.isPending}
+                  >
+                    {scanMutation.isPending ? 'Reading DC…' : scanReview ? 'Re-scan DC' : 'Scan DC'}
+                  </button>
+                  <span className={`dc-scan-hint${scanError ? ' is-error' : ''}`}>
+                    {scanMutation.isPending
+                      ? scanMode === 'offline'
+                        ? 'Reading the DC number…'
+                        : 'Reading the slip. This can take up to a minute.'
+                      : scanError
+                        ? `Could not read the DC: ${scanError}`
+                        : scanReview?.source === 'offline'
+                          ? 'Only the DC number is read offline. Fill in the rest by hand; the photo is kept with the card.'
+                          : scanReview
+                            ? 'Filled from the DC. Check the items marked “check”, then enter amounts and commission.'
+                            : scanMode === 'offline'
+                              ? 'Offline mode: reads the DC number and keeps the photo. Add a Claude key to read the whole slip.'
+                              : 'Photograph the Ramani Motors work order to fill this card.'}
+                  </span>
+                </div>
+                {scanReview?.notice && <p className="dc-scan-notice">{scanReview.notice}</p>}
+                {scanReview && scannedPhoto && (
+                  <div className="dc-scan-review">
+                    <button
+                      type="button"
+                      className="dc-scan-thumb-btn"
+                      onClick={() => setIsScanPhotoOpen(true)}
+                      title="View DC photo"
+                    >
+                      <img className="dc-scan-thumb" src={scannedPhoto.previewUrl} alt="Scanned DC" />
+                    </button>
+                    <dl className="dc-scan-fields">
+                      {(
+                        (scanReview.source === 'offline'
+                          ? [['dcNo', scanReview.dcNo]]
+                          : [
+                              ['dcNo', scanReview.dcNo],
+                              ['date', scanReview.date],
+                              ['vehicleNo', scanReview.vehicleNo],
+                              ['vehicleModel', scanReview.vehicleModel],
+                              ['roNo', scanReview.roNo],
+                              ['handler', scanReview.handler],
+                            ]) as Array<[RmpBillScanField, string | null]>
+                      ).map(([field, value]) => (
+                        <div
+                          key={field}
+                          className={`dc-scan-field${scanReview.uncertainFields.includes(field) ? ' is-uncertain' : ''}`}
+                        >
+                          <dt>{SCAN_FIELD_LABELS[field]}</dt>
+                          <dd>
+                            {value || '—'}
+                            {scanReview.uncertainFields.includes(field) && <span className="dc-scan-check">check</span>}
+                          </dd>
+                        </div>
+                      ))}
+                      {scanReview.handlerReason && (
+                        <div className="dc-scan-field dc-scan-wide">
+                          <dt>Why this handler</dt>
+                          <dd>{scanReview.handlerReason}</dd>
+                        </div>
+                      )}
+                      {scanReview.lines.map((line, index) => (
+                        <div
+                          key={`${index}-${line.text}`}
+                          className={`dc-scan-field dc-scan-wide${line.workTypeName && line.workTypeName !== 'Other' ? '' : ' is-uncertain'}`}
+                        >
+                          <dt>Slip line {index + 1}</dt>
+                          <dd>
+                            “{line.text}” × {line.quantity} → {line.workTypeName ?? 'pick a work type'}
+                          </dd>
+                        </div>
+                      ))}
+                    </dl>
+                  </div>
+                )}
+                <DcPhotoViewer
+                  isOpen={isScanPhotoOpen}
+                  onClose={() => setIsScanPhotoOpen(false)}
+                  src={scannedPhoto?.previewUrl ?? null}
+                  subtitle={scanReview?.dcNo ? `DC ${scanReview.dcNo}` : undefined}
+                />
+              </div>
+            )}
+
             <div className="work-lines-section">
               <div className="work-lines-head">
                 <span className="work-lines-title">
@@ -1274,13 +1556,16 @@ export function JobForm() {
                 </span>
                 {showBillNoField && (
                   <div className="bill-no-inline">
-                    <label className="bill-no-label">Bill No <span className="req-star">*</span></label>
+                    <label className="bill-no-label">
+                      Bill No <span className="req-star">*</span>
+                      {billNoIsAuto && <span className="bill-no-auto">auto</span>}
+                    </label>
                     <input
                       type="text"
                       className="bill-no-input mono"
                       value={billNo}
                       onChange={(e) => setBillNo(e.target.value)}
-                      placeholder="Bill number"
+                      placeholder={showRmpHandlerField && !rmpHandler ? 'Pick handler' : 'Bill number'}
                       maxLength={40}
                       required={showBillNoField}
                     />
@@ -1502,6 +1787,11 @@ export function JobForm() {
                       onChange={(e) => setDcNo(e.target.value)}
                       placeholder="DC1234"
                     />
+                    {duplicateDcJob && (
+                      <p className="dc-duplicate-warning">
+                        Already on job card {duplicateDcJob.jobCardId ?? duplicateDcJob.id} for this date.
+                      </p>
+                    )}
                   </div>
                   <div className="form-group">
                     <label className="form-label" htmlFor="dc-date">DC Date</label>

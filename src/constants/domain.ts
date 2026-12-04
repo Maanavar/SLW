@@ -25,4 +25,10 @@ export type ExpenseCategory = (typeof EXPENSE_CATEGORIES)[number];
 export type JobFlowType = (typeof JOB_FLOW_TYPES)[number];
 export type RmpHandler = (typeof RMP_HANDLERS)[number];
 export type InvoiceGroup = (typeof INVOICE_GROUPS)[number];
+
+// Worker profiles may spell a handler differently ("Boopathi" vs "Boopathy").
+export function workerMatchesRmpHandler(workerName: string, handler: RmpHandler): boolean {
+  const normalize = (value: string) => value.toLowerCase().replace(/[^a-z]/g, '').replace(/y$/, 'i');
+  return normalize(workerName) === normalize(handler);
+}
 export type ShareType = (typeof SHARE_TYPES)[number];

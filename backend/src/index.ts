@@ -5,6 +5,7 @@ import path from 'node:path';
 import { createApp } from './app';
 import { env, isDevelopment } from './config/env';
 import { prisma } from './db/prisma';
+import { shutdownOfflineOcr } from './services/rmpDcOcrService';
 import { startBackupScheduler, stopBackupScheduler } from './services/backupService';
 
 if (env.sentryDsn) {
@@ -60,7 +61,7 @@ function shutdown(signal: string) {
   console.log(`Received ${signal}. Shutting down...`);
   stopBackupScheduler();
   server.close(() => {
-    void prisma.$disconnect().finally(() => {
+    void Promise.allSettled([prisma.$disconnect(), shutdownOfflineOcr()]).finally(() => {
       process.exit(0);
     });
   });

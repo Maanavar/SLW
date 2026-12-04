@@ -32,6 +32,8 @@ services:
       ADMIN_API_KEY: ${ADMIN_API_KEY:?set ADMIN_API_KEY}
       AUTH_SESSION_SECRET: ${AUTH_SESSION_SECRET:?set AUTH_SESSION_SECRET}
       AUTH_SESSION_HOURS: ${AUTH_SESSION_HOURS:-12}
+      # Optional: without it, DC scanning reads only the DC number (offline).
+      ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY:-}
 
   frontend:
     build:
