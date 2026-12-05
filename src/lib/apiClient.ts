@@ -475,7 +475,7 @@ export const apiClient = {
     request<void>(`/admin/month-locks/${monthKey}`, {
       method: 'DELETE',
     }),
-  setMonthLockOverride: (payload: { minutes: number; reason: string }) =>
+  setMonthLockOverride: (payload: { minutes: number; reason: string; monthKeys?: string[] }) =>
     request('/admin/month-locks/override', {
       method: 'POST',
       body: JSON.stringify(payload),

@@ -10,6 +10,8 @@ const MONTH_KEY_REGEX = /^\d{4}-(0[1-9]|1[0-2])$/;
 
 interface MonthLockOverridePayload {
   until: string;
+  /** Months the override lifts; absent means every locked month. */
+  monthKeys?: string[];
   reason?: string;
   setByUserId?: number | null;
   setByName?: string;
@@ -36,6 +38,7 @@ function normalizeOverridePayload(value: unknown): MonthLockOverridePayload | nu
   }
   const payload = value as {
     until?: unknown;
+    monthKeys?: unknown;
     reason?: unknown;
     setByUserId?: unknown;
     setByName?: unknown;
@@ -49,6 +52,9 @@ function normalizeOverridePayload(value: unknown): MonthLockOverridePayload | nu
   }
   return {
     until: new Date(untilMs).toISOString(),
+    monthKeys: Array.isArray(payload.monthKeys)
+      ? payload.monthKeys.filter((key): key is string => typeof key === 'string')
+      : undefined,
     reason: typeof payload.reason === 'string' ? payload.reason : undefined,
     setByUserId:
       typeof payload.setByUserId === 'number' ? payload.setByUserId : undefined,
@@ -65,6 +71,7 @@ export async function getMonthLockOverrideStatus() {
     return {
       active: false,
       until: null as string | null,
+      monthKeys: null as string[] | null,
       reason: null as string | null,
       setByName: null as string | null,
       remainingMinutes: 0,
@@ -81,21 +88,31 @@ export async function getMonthLockOverrideStatus() {
   return {
     active,
     until: normalized.until,
+    monthKeys: normalized.monthKeys?.length ? normalized.monthKeys : null,
     reason: normalized.reason ?? null,
     setByName: normalized.setByName ?? null,
     remainingMinutes,
   };
 }
 
-export async function isMonthLockOverrideActive(): Promise<boolean> {
+/** True when an active override lifts every one of these locked months. */
+async function overrideCovers(lockedMonthKeys: string[]): Promise<boolean> {
   const status = await getMonthLockOverrideStatus();
-  return status.active;
+  if (!status.active) {
+    return false;
+  }
+  if (!status.monthKeys) {
+    return true;
+  }
+  const scope = new Set(status.monthKeys);
+  return lockedMonthKeys.every((key) => scope.has(key));
 }
 
 export async function setMonthLockOverride(
   req: Request,
   minutes: number,
-  reason?: string
+  reason?: string,
+  monthKeysRaw?: string[]
 ) {
   if (!Number.isFinite(minutes) || minutes < 1 || minutes > 240) {
     throw new HttpError(400, 'Override minutes must be between 1 and 240.');
@@ -105,9 +122,13 @@ export async function setMonthLockOverride(
     throw new HttpError(403, 'Admin access required');
   }
 
+  const monthKeys = monthKeysRaw?.length
+    ? [...new Set(monthKeysRaw.map((key) => normalizeMonthKey(key)))].sort()
+    : undefined;
   const until = new Date(Date.now() + minutes * 60000).toISOString();
   const value: Prisma.InputJsonValue = {
     until,
+    monthKeys,
     reason: reason?.trim() || undefined,
     setByUserId: authUser.id,
     setByName: authUser.name,
@@ -188,14 +209,14 @@ async function assertUnlockedMonths(monthKeys: string[], contextLabel: string) {
     return;
   }
 
-  if (await isMonthLockOverrideActive()) {
+  const lockedKeys = locks.map((lock) => lock.monthKey).sort();
+  if (await overrideCovers(lockedKeys)) {
     return;
   }
 
-  const lockList = locks.map((lock) => lock.monthKey).sort().join(', ');
   throw new HttpError(
     423,
-    `${contextLabel} is blocked because month ${lockList} is locked. Enable admin override to continue.`
+    `${contextLabel} is blocked because month ${lockedKeys.join(', ')} is locked. Enable admin override for ${lockedKeys.length > 1 ? 'those months' : 'that month'} to continue.`
   );
 }
 
@@ -224,69 +245,62 @@ export async function assertCustomerBalanceEditAllowed(customerId: number, conte
   if (locks.length === 0) {
     return;
   }
-  if (await isMonthLockOverrideActive()) {
-    return;
-  }
 
-  const predicates = locks.map((lock) => ({ date: { startsWith: `${lock.monthKey}-` } }));
-  const [jobs, payments] = await Promise.all([
-    prisma.job.count({ where: { customerId, OR: predicates } }),
-    prisma.payment.count({ where: { customerId, OR: predicates } }),
-  ]);
-  if (jobs + payments === 0) {
+  const affected: string[] = [];
+  for (const { monthKey } of locks) {
+    const where = { customerId, date: { startsWith: `${monthKey}-` } };
+    const [jobs, payments] = await Promise.all([
+      prisma.job.count({ where }),
+      prisma.payment.count({ where }),
+    ]);
+    if (jobs + payments > 0) {
+      affected.push(monthKey);
+    }
+  }
+  if (affected.length === 0 || (await overrideCovers(affected))) {
     return;
   }
 
   throw new HttpError(
     423,
-    `${contextLabel} is blocked because this customer has records in a locked month. Enable admin override to continue.`
+    `${contextLabel} is blocked because this customer has records in locked month ${affected.sort().join(', ')}. Enable admin override for ${affected.length > 1 ? 'those months' : 'that month'} to continue.`
   );
 }
 
-async function hasLockedMonthRows(
+async function lockedMonthsWithRows(
   entity: 'jobs' | 'payments' | 'expenses'
-): Promise<{ lockedMonthKeys: string[]; affectedRowCount: number }> {
+): Promise<string[]> {
   const locks = await prisma.monthLock.findMany({
     select: { monthKey: true },
   });
-  if (locks.length === 0) {
-    return { lockedMonthKeys: [], affectedRowCount: 0 };
+
+  const affected: string[] = [];
+  for (const { monthKey } of locks) {
+    const where = { date: { startsWith: `${monthKey}-` } };
+    const count =
+      entity === 'jobs'
+        ? await prisma.job.count({ where })
+        : entity === 'payments'
+          ? await prisma.payment.count({ where })
+          : await prisma.expense.count({ where });
+    if (count > 0) {
+      affected.push(monthKey);
+    }
   }
-
-  const predicates = locks.map((lock) => ({
-    date: {
-      startsWith: `${lock.monthKey}-`,
-    },
-  }));
-
-  const affectedRowCount =
-    entity === 'jobs'
-      ? await prisma.job.count({ where: { OR: predicates } })
-      : entity === 'payments'
-        ? await prisma.payment.count({ where: { OR: predicates } })
-        : await prisma.expense.count({ where: { OR: predicates } });
-
-  return {
-    lockedMonthKeys: locks.map((lock) => lock.monthKey).sort(),
-    affectedRowCount,
-  };
+  return affected.sort();
 }
 
 export async function assertBulkMutationAllowed(
   entity: 'jobs' | 'payments' | 'expenses',
   contextLabel: string
 ) {
-  if (await isMonthLockOverrideActive()) {
-    return;
-  }
-
-  const { lockedMonthKeys, affectedRowCount } = await hasLockedMonthRows(entity);
-  if (affectedRowCount <= 0) {
+  const affected = await lockedMonthsWithRows(entity);
+  if (affected.length === 0 || (await overrideCovers(affected))) {
     return;
   }
 
   throw new HttpError(
     423,
-    `${contextLabel} is blocked because locked month data exists (${lockedMonthKeys.join(', ')}). Enable admin override to continue.`
+    `${contextLabel} is blocked because locked month data exists (${affected.join(', ')}). Enable admin override for ${affected.length > 1 ? 'those months' : 'that month'} to continue.`
   );
 }

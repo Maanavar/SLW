@@ -276,6 +276,7 @@ export function LoggerScreen() {
   const [lockNotes, setLockNotes] = useState('');
   const [overrideMinutes, setOverrideMinutes] = useState('15');
   const [overrideReason, setOverrideReason] = useState('');
+  const [overrideMonths, setOverrideMonths] = useState('');
   const [lockBusy, setLockBusy] = useState(false);
   const [backups, setBackups] = useState<BackupListItem[]>([]);
   const [backupSchedule, setBackupSchedule] = useState<BackupScheduleSettings | null>(null);
@@ -474,11 +475,27 @@ export function LoggerScreen() {
       toast.error('Reason required', 'Say why the lock is being lifted (at least 5 characters)');
       return;
     }
+    const monthKeys = overrideMonths
+      .split(/[\s,]+/)
+      .map((key) => key.trim())
+      .filter(Boolean);
+    if (monthKeys.some((key) => !/^\d{4}-(0[1-9]|1[0-2])$/.test(key))) {
+      toast.error('Invalid Month', 'Use YYYY-MM, separated by commas (e.g. 2026-03, 2026-04)');
+      return;
+    }
     setLockBusy(true);
     try {
-      await apiClient.setMonthLockOverride({ minutes, reason });
-      toast.success('Override Enabled', `Month lock override enabled for ${minutes} minutes`);
+      await apiClient.setMonthLockOverride({
+        minutes,
+        reason,
+        ...(monthKeys.length > 0 ? { monthKeys } : {}),
+      });
+      toast.success(
+        'Override Enabled',
+        `Month lock override enabled for ${minutes} minutes (${monthKeys.length > 0 ? monthKeys.join(', ') : 'all locked months'})`
+      );
       setOverrideReason('');
+      setOverrideMonths('');
       await Promise.all([loadAdminOps(), loadLogs()]);
     } catch (error) {
       const message = error instanceof Error ? error.message : 'Failed to enable override';
@@ -909,6 +926,17 @@ export function LoggerScreen() {
                 value={overrideMinutes}
                 onChange={(event) => setOverrideMinutes(event.target.value)}
               />
+              <label className="logger-modal-label" htmlFor="override-months-input">
+                Months to unlock (blank = all locked months)
+              </label>
+              <input
+                id="override-months-input"
+                type="text"
+                className="logger-modal-input"
+                value={overrideMonths}
+                onChange={(event) => setOverrideMonths(event.target.value)}
+                placeholder="2026-03, 2026-04"
+              />
               <label className="logger-modal-label" htmlFor="override-reason-input">
                 Override Reason (required)
               </label>
@@ -940,7 +968,7 @@ export function LoggerScreen() {
               </div>
               <p className="lgr-admin-status">
                 {monthLockState?.override.active
-                  ? `Override active for ${monthLockState.override.remainingMinutes} minute(s) until ${monthLockState.override.until ? formatDateTimeDisplay(monthLockState.override.until) : '--'}`
+                  ? `Override active (${monthLockState.override.monthKeys ? monthLockState.override.monthKeys.join(', ') : 'all locked months'}) for ${monthLockState.override.remainingMinutes} minute(s) until ${monthLockState.override.until ? formatDateTimeDisplay(monthLockState.override.until) : '--'}`
                   : 'Override is not active'}
               </p>
             </div>

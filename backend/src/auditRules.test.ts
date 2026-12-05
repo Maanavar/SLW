@@ -1,7 +1,7 @@
 import type { PrismaClient } from '@prisma/client';
 import request from 'supertest';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { rowOf } from './testHelpers';
+import { bodyOf, rowOf } from './testHelpers';
 
 // Routes that enforce the money rules from the Dec 2026 audit. Every row is created under a
 // throwaway customer and removed afterwards. Dates use 2031 so no real month lock applies.
@@ -261,6 +261,39 @@ describe('audit rules over HTTP', () => {
         expect(unrelatedEdit.status).toBe(200);
       } finally {
         await http().del('/api/admin/month-locks/2031-06');
+      }
+    });
+
+    it('lifts only the months an override names, and everything when it names none', async () => {
+      const tds = (date: string) => http().post('/api/tds-remittances', {
+        amount: 10, date, periodFrom: '2031-10-01', periodTo: '2031-10-31', challanNumber: 'AUDIT-TEST',
+      });
+      expect((await http().post('/api/admin/month-locks', { monthKey: '2031-11' })).status).toBe(201);
+      expect((await http().post('/api/admin/month-locks', { monthKey: '2031-12' })).status).toBe(201);
+      try {
+        const badMonth = await http().post('/api/admin/month-locks/override', {
+          minutes: 5, reason: 'scoped override test', monthKeys: ['2031-13'],
+        });
+        expect(badMonth.status).toBe(400);
+
+        const scoped = await http().post('/api/admin/month-locks/override', {
+          minutes: 5, reason: 'scoped override test', monthKeys: ['2031-11'],
+        });
+        expect(scoped.status).toBe(200);
+        expect(bodyOf(scoped).monthKeys).toEqual(['2031-11']);
+        expect((await tds('2031-12-05')).status).toBe(423);
+        expect((await tds('2031-11-05')).status).toBe(201);
+
+        const all = await http().post('/api/admin/month-locks/override', { minutes: 5, reason: 'scoped override test' });
+        expect(bodyOf(all).monthKeys).toBeNull();
+        expect((await tds('2031-12-05')).status).toBe(201);
+        expect((await http().del('/api/admin/month-locks/override')).status).toBe(204);
+        expect((bodyOf(await http().get('/api/admin/month-locks')).override as { active: boolean }).active).toBe(false);
+        expect((await tds('2031-12-06')).status).toBe(423);
+      } finally {
+        await http().del('/api/admin/month-locks/override');
+        await http().del('/api/admin/month-locks/2031-11');
+        await http().del('/api/admin/month-locks/2031-12');
       }
     });
 

@@ -41,3 +41,6 @@ Thumbs.db
 
 # Database backups
 backups/
+
+# Second backup copy (BACKUP_COPY_DIRECTORY mount)
+backups-copy/

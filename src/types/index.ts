@@ -276,6 +276,8 @@ export interface MonthLockRecord {
 export interface MonthLockOverrideStatus {
   active: boolean;
   until: string | null;
+  /** Months the override lifts; null means every locked month. */
+  monthKeys: string[] | null;
   reason: string | null;
   setByName: string | null;
   remainingMinutes: number;
