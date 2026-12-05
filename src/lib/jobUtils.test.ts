@@ -49,12 +49,12 @@ describe('jobUtils', () => {
     expect(getJobNetValue(agentJob)).toBe(180);
   });
 
-  it('prevents double-counting when both job-paid and payment vouchers exist', () => {
+  it('adds vouchers to card settlements instead of taking the larger', () => {
     const jobs: Job[] = [
-      createJob({ id: 1, customerId: 1, amount: 1000, commissionAmount: 100, paidAmount: 900 }),
+      createJob({ id: 1, customerId: 1, amount: 1000, commissionAmount: 100, paidAmount: 400 }),
     ];
-    // Voucher exists — use payment table as authoritative source
-    const payments = [{ customerId: 1, amount: 900 }];
+    // 400 settled on the card + a 500 voucher = 900 of the 1100 bill collected.
+    const payments = [{ customerId: 1, amount: 500 }];
     expect(calculateCustomerBalance(jobs, payments, 1, 0)).toBe(200);
   });
 
@@ -66,13 +66,55 @@ describe('jobUtils', () => {
     expect(calculateCustomerBalance(jobs, [], 1, 0)).toBe(500);
   });
 
-  it('uses payment vouchers even when job shows higher paidAmount', () => {
+  it('shows a customer who paid the card in full and then a voucher as in credit', () => {
     const jobs: Job[] = [
       createJob({ id: 1, customerId: 1, amount: 1000, commissionAmount: 0, paidAmount: 1000 }),
     ];
-    // Voucher records only 700 — treat that as authoritative
     const payments = [{ customerId: 1, amount: 700 }];
-    expect(calculateCustomerBalance(jobs, payments, 1, 0)).toBe(300);
+    expect(calculateCustomerBalance(jobs, payments, 1, 0)).toBe(-700);
+  });
+
+  it('reports credit as a negative balance instead of flooring it to zero', () => {
+    const jobs: Job[] = [
+      createJob({ id: 1, customerId: 1, amount: 1000, commissionAmount: 0, paidAmount: 600 }),
+    ];
+    const payments = [{ customerId: 1, amount: 700 }];
+    expect(calculateCustomerBalance(jobs, payments, 1, 0)).toBe(-300);
+  });
+
+  it('is negative for bill 1000 paid 1500, and a negative opening balance carries through', () => {
+    const jobs: Job[] = [createJob({ id: 1, customerId: 1, amount: '1000' as unknown as number })];
+    const payments = [{ customerId: 1, amount: '1500' as unknown as number }];
+    expect(calculateCustomerBalance(jobs, payments, 1, 0)).toBe(-500);
+    expect(calculateCustomerBalance(jobs, [], 1, -250)).toBe(750);
+  });
+
+  it('adds a tagged settlement voucher to the card settlement rather than suppressing it', () => {
+    const jobs: Job[] = [
+      createJob({
+        id: 1,
+        customerId: 1,
+        jobCardId: 'JC-1',
+        amount: 1000,
+        paidAmount: 1000,
+      }),
+    ];
+    const payments = [{ customerId: 1, amount: 700, notes: 'From JobCard JC-1' }];
+
+    // Card settlements and vouchers are separate money (CLAUDE.md "Payments and balances").
+    expect(calculateCustomerBalance(jobs, payments, 1, 0)).toBe(-700);
+  });
+
+  it('matches WP balance from card settlements plus vouchers', () => {
+    const jobs: Job[] = [
+      // April collected on the cards; May collected by voucher.
+      createJob({ id: 1, customerId: 1, amount: 10150, paidAmount: 10150 }),
+      createJob({ id: 2, customerId: 1, amount: 14250, paidAmount: 0 }),
+      createJob({ id: 3, customerId: 1, amount: 9700, paidAmount: 0 }),
+    ];
+    const payments = [{ customerId: 1, amount: 14250 }];
+
+    expect(calculateCustomerBalance(jobs, payments, 1, 0)).toBe(9700);
   });
 
   it('identifies DC-applicable customers from flag or name heuristic', () => {

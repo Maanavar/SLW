@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { useDataStore } from '@/stores/dataStore';
+import { useResolvedJobs } from '@/hooks/useResolvedJobs';
 import { useCustomersQuery } from '@/hooks/useCustomersQuery';
 import { formatCurrency } from '@/lib/currencyUtils';
 import { groupJobsByCard } from '@/lib/reportUtils';
@@ -127,7 +128,8 @@ export function UniversalSearch() {
   const [activeIndex, setActiveIndex] = useState(-1);
   const inputRef = useRef<HTMLInputElement>(null);
   const navigate = useNavigate();
-  const { jobs, getCustomer } = useDataStore();
+  const { getCustomer } = useDataStore();
+  const jobs = useResolvedJobs();
   const { data: customers = [] } = useCustomersQuery();
 
   useEffect(() => {

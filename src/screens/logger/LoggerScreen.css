@@ -442,3 +442,106 @@
     align-items: flex-start;
   }
 }
+
+/* Month-end close checklist */
+.lgr-close {
+  margin: 12px 0 16px;
+  padding: 12px 14px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--bg-elev);
+}
+
+.lgr-close h4 {
+  margin: 0 0 6px;
+}
+
+.lgr-close p {
+  margin: 4px 0;
+  font-size: 12.5px;
+  color: var(--text-muted);
+}
+
+.lgr-close-months {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin: 6px 0;
+}
+
+.lgr-close-chip {
+  padding: 3px 10px;
+  border-radius: 999px;
+  border: 1px solid var(--border);
+  background: transparent;
+  color: var(--text);
+  font-size: 12px;
+  cursor: pointer;
+}
+
+.lgr-close-chip.is-active {
+  background: var(--accent-soft);
+  color: var(--accent-text);
+  border-color: transparent;
+}
+
+.lgr-close-list {
+  list-style: none;
+  margin: 8px 0 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.lgr-close-item {
+  display: flex;
+  gap: 8px;
+  font-size: 12.5px;
+  color: var(--text);
+}
+
+.lgr-close-item.is-ok .lgr-close-mark {
+  color: var(--green, #15803d);
+}
+
+.lgr-close-item.is-warn .lgr-close-mark {
+  color: var(--amber, #b45309);
+}
+
+.lgr-close-detail {
+  display: block;
+  color: var(--text-muted);
+}
+
+.lgr-close-verdict {
+  font-weight: 600;
+}
+
+/* Recently deleted */
+.lgr-deleted-list {
+  list-style: none;
+  margin: 8px 0 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.lgr-deleted-item {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 12px;
+  padding: 8px 10px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  font-size: 12.5px;
+  color: var(--text);
+}
+
+.lgr-deleted-meta {
+  display: block;
+  color: var(--text-muted);
+  font-size: 11.5px;
+}

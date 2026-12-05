@@ -4,17 +4,37 @@
  */
 
 import type { Job, Payment, Customer, CommissionPayment, CommissionWorker, Expense } from '@/types';
-import { getJobFinalBillValue, getJobNetValue, getJobPaidAmount, getJobWorkerCommissionExpense, groupJobsByCard, isAgentWorkJob, getJobAgentSettlementPending, getJobAgentCommissionIncome, getJobAgentTdsAmount } from './jobUtils';
+import { getJobFinalBillValue, getJobNetValue, getJobPaidAmount, getJobWorkerCommissionExpense, groupJobsByCard, isAgentWorkJob, getJobAgentSettlementPending, getJobAgentCommissionIncome, getJobAgentNetPayable, getJobAgentTdsAmount } from './jobUtils';
 import { getLocalDateString } from './dateUtils';
+import { getCardIdFromPaymentNotes } from './paymentAttribution';
+import {
+  buildCollectionRecords,
+  calculateVoucherAwareJobOutstanding,
+  resolveJobPayments,
+  type CollectionRecord,
+} from './customerBalanceUtils';
 
 // ============================================================================
 // ACCOUNTING STANDARD TYPES
 // ============================================================================
 
+/**
+ * A period's P&L. The figures reconcile in one direction:
+ *
+ *   grossProfit = totalRevenue - commissionExpense - agentPayout - agentTds
+ *   netProfit   = grossProfit - totalExpenses
+ *
+ * `agentPayout` and `agentTds` exist to close that first line. On agent work SLW bills the
+ * customer the full job amount but keeps only the commission, so without those two
+ * deductions revenue minus commission overstated profit by everything owed back to the
+ * agent — and the owner's monthly report showed three numbers that could not be reconciled.
+ */
 export interface RevenueMetrics {
-  totalRevenue: number;      // Sum of all final bill values (amount + commission)
-  commissionExpense: number; // Sum of all job.commissionAmount
-  grossProfit: number;       // Our net income after commission (before expenses)
+  totalRevenue: number;      // Gross billed to customers (amount + commission)
+  commissionExpense: number; // Commission owed to our own workers
+  agentPayout: number;       // Owed back to the agent on agent work — never our money
+  agentTds: number;          // Withheld on agent work for remittance — never our money
+  grossProfit: number;       // What SLW keeps, before operating expenses
   totalExpenses: number;     // Sum of operational expenses in period
   netProfit: number;         // grossProfit - totalExpenses
   jobCount: number;          // Number of unique jobs/cards
@@ -37,7 +57,17 @@ export interface PaymentMetrics {
 export interface CommissionMetrics {
   commissionDue: number;      // Total commission from completed jobs
   commissionPaid: number;     // Total commission already paid
-  commissionOutstanding: number; // Commission - Paid
+  /**
+   * commissionDue - commissionPaid. Deliberately signed: paying a worker this month for
+   * last month's work leaves a genuine prepayment, and clamping it to zero made the
+   * headline disagree with the worker table sitting directly beneath it.
+   */
+  commissionOutstanding: number;
+  /**
+   * Commission on jobs with no worker tagged. Not attributable to anyone, so it never
+   * reaches the per-worker table — reported here so the two figures reconcile.
+   */
+  commissionUnassigned: number;
 }
 
 export interface WorkerCommissionSummary {
@@ -118,11 +148,15 @@ export function calculateRevenueMetrics(
     if (isAgentWorkJob(job)) return sum + getJobAgentCommissionIncome(job);
     return sum + (Number(job.amount) || 0);
   }, 0);
+  const agentPayout = filtered.reduce((sum, job) => sum + getJobAgentNetPayable(job), 0);
+  const agentTds = filtered.reduce((sum, job) => sum + getJobAgentTdsAmount(job), 0);
   const totalExpenses = sumExpenses(expenses, filterByDate);
 
   return {
     totalRevenue,
     commissionExpense,
+    agentPayout,
+    agentTds,
     grossProfit,
     totalExpenses,
     netProfit: grossProfit - totalExpenses,
@@ -145,57 +179,42 @@ type CollectionEvent = {
   jobCardId?: string;
 };
 
-function getCardIdFromNotes(notes?: string) {
-  return notes?.match(/From JobCard\s+([A-Za-z0-9-]+)/i)?.[1];
-}
+/**
+ * Which date a collection is filed under.
+ *
+ * `credit` — the date of the work the money settles. Use this whenever the figure sits
+ * next to revenue, because `outstanding = revenue - received` is only coherent when both
+ * sides are measured over the same work.
+ *
+ * `received` — the day the cash physically arrived. Use this only for cash-flow reporting.
+ *
+ * Filing collections by `received` next to revenue by job date is what let a voucher
+ * scoped to May report June as 167% collected.
+ */
+export type CollectionBasis = 'credit' | 'received';
 
 export function buildCollectionEvents(
   jobs: Job[],
   payments: Payment[],
-  filterByDate?: { from: string; to: string }
+  filterByDate?: { from: string; to: string },
+  basis: CollectionBasis = 'credit'
 ): CollectionEvent[] {
-  const paymentsInRange = filterByDate
-    ? payments.filter((p) => p.date >= filterByDate.from && p.date <= filterByDate.to)
-    : payments;
-  const jobsInRange = filterByDate
-    ? jobs.filter((j) => j.date >= filterByDate.from && j.date <= filterByDate.to)
-    : jobs;
-
-  const voucherEvents: CollectionEvent[] = paymentsInRange.map((p) => ({
-    customerId: p.customerId,
-    date: p.date,
-    amount: Number(p.amount) || 0,
-    paymentMode: p.paymentMode,
-    breakdown: p.breakdown,
-    notes: p.notes,
-    source: 'Payment Voucher',
-    jobCardId: getCardIdFromNotes(p.notes),
-  }));
-
-  // Customers who have ANY voucher recorded (all-time) use the voucher system as
-  // authoritative. Their job.paidAmount fields are redundant entry — including both
-  // would double-count the same money. Only fall back to job-paid entries for
-  // customers who have never had a payment voucher recorded.
-  const customersWithVouchers = new Set(payments.map((p) => p.customerId));
-
-  const paidGroups = groupJobsByCard(jobsInRange.filter((j) => getJobPaidAmount(j) > 0));
-  const jobPaidEvents: CollectionEvent[] = paidGroups
-    .filter((group) => !customersWithVouchers.has(group.primary.customerId))
-    .map((group) => {
-      const cardId = group.primary.jobCardId || `LEGACY-${group.primary.id}`;
-      const amount = group.jobs.reduce((s, j) => s + getJobPaidAmount(j), 0);
-      return {
-        customerId: group.primary.customerId,
-        date: group.primary.date,
-        amount,
-        paymentMode: (group.primary.paymentMode as Payment['paymentMode']) || 'Cash',
-        source: 'Job Paid Entry',
-        jobCardId: cardId,
-        notes: `From JobCard ${cardId}`,
-      };
-    });
-
-  return [...voucherEvents, ...jobPaidEvents].filter((e) => (e.amount || 0) > 0);
+  return buildCollectionRecords(jobs, payments)
+    .map((record) => ({
+      customerId: record.customerId,
+      date: basis === 'credit' ? record.creditDate : record.receivedDate,
+      amount: record.amount,
+      paymentMode: record.paymentMode,
+      breakdown: record.breakdown,
+      notes: record.notes,
+      source: record.source,
+      jobCardId: record.jobCardId ?? getCardIdFromPaymentNotes(record.notes),
+    }))
+    .filter(
+      (event) =>
+        event.amount > 0 &&
+        (!filterByDate || (event.date >= filterByDate.from && event.date <= filterByDate.to))
+    );
 }
 
 export function calculatePaymentMetrics(
@@ -208,40 +227,45 @@ export function calculatePaymentMetrics(
     : jobs;
 
   const totalRevenue = filtered.reduce((sum, job) => sum + getJobFinalBillValue(job), 0);
-  const events = buildCollectionEvents(jobs, payments, filterByDate);
-  const totalReceived = events.reduce((sum, e) => sum + (e.amount || 0), 0);
+
+  // Collections are credited to the work they settle, so this is the money brought in by
+  // the same jobs that produced totalRevenue. Filing them by the day cash arrived instead
+  // let a voucher scoped to May report June as 167% collected with nothing outstanding.
+  const records = buildCollectionRecords(jobs, payments).filter(
+    (record) =>
+      !filterByDate ||
+      (record.creditDate >= filterByDate.from && record.creditDate <= filterByDate.to)
+  );
+  const totalReceived = records.reduce((sum, record) => sum + record.amount, 0);
   const totalOutstanding = Math.max(0, totalRevenue - totalReceived);
 
-  // Calculate average days to payment (job date → actual payment date)
-  const cardPaymentDate = new Map<string, string>();
-  events.forEach((e) => {
-    if (!e.jobCardId) return;
-    const existing = cardPaymentDate.get(e.jobCardId);
-    if (!existing || e.date < existing) cardPaymentDate.set(e.jobCardId, e.date);
-  });
-
-  let totalDays = 0;
-  let paidJobsCount = 0;
-  const processedCards = new Set<string>();
-  filtered.forEach((job) => {
-    if (getJobPaidAmount(job) <= 0) return;
-    const cardId = job.jobCardId || `LEGACY-${job.id}`;
-    if (processedCards.has(cardId)) return;
-    processedCards.add(cardId);
-    const paymentDate = cardPaymentDate.get(cardId);
-    if (!paymentDate) return;
-    const days = Math.floor(
-      (new Date(paymentDate).getTime() - new Date(job.date).getTime()) / (1000 * 60 * 60 * 24)
+  // Days to collect, weighted by rupee: every allocated receipt knows both the date of the
+  // work and the day the cash landed. The old pass only matched vouchers whose notes carried
+  // a "From JobCard X" tag, so it averaged card settlements and almost nothing else.
+  const jobDateById = new Map(jobs.map((job) => [job.id, job.date]));
+  let weightedDays = 0;
+  let weightedAmount = 0;
+  records.forEach((record) => {
+    if (record.jobId === null) return;
+    const jobDate = jobDateById.get(record.jobId);
+    if (!jobDate) return;
+    const days = Math.max(
+      0,
+      Math.round(
+        (new Date(`${record.receivedDate}T00:00:00`).getTime() -
+          new Date(`${jobDate}T00:00:00`).getTime()) /
+          86400000
+      )
     );
-    totalDays += Math.max(0, days);
-    paidJobsCount++;
+    weightedDays += days * record.amount;
+    weightedAmount += record.amount;
   });
 
   return {
     totalReceived,
     totalOutstanding,
     collectionRate: totalRevenue > 0 ? (totalReceived / totalRevenue) * 100 : 0,
-    averagePaymentDays: paidJobsCount > 0 ? Math.round(totalDays / paidJobsCount) : 0,
+    averagePaymentDays: weightedAmount > 0 ? Math.round(weightedDays / weightedAmount) : 0,
   };
 }
 
@@ -252,7 +276,8 @@ export function calculatePaymentMetrics(
 export function calculateCommissionMetrics(
   jobs: Job[],
   commissionPayments: CommissionPayment[],
-  filterByDate?: { from: string; to: string }
+  filterByDate?: { from: string; to: string },
+  workers: CommissionWorker[] = []
 ): CommissionMetrics {
   const filtered = filterByDate
     ? jobs.filter((j) => j.date >= filterByDate.from && j.date <= filterByDate.to)
@@ -260,17 +285,45 @@ export function calculateCommissionMetrics(
 
   const commissionDue = filtered.reduce((sum, job) => sum + getJobWorkerCommissionExpense(job), 0);
 
+  // Agent payouts are cash paid to an agent on agent work, not worker commission.
+  const workerPayments = commissionPayments.filter((p) => p.paymentType !== 'agent');
   const paymentsInRange = filterByDate
-    ? commissionPayments.filter((p) => p.date >= filterByDate.from && p.date <= filterByDate.to)
-    : commissionPayments;
+    ? workerPayments.filter((p) => p.date >= filterByDate.from && p.date <= filterByDate.to)
+    : workerPayments;
 
   const commissionPaid = paymentsInRange.reduce((sum, p) => sum + (Number(p.amount) || 0), 0);
+
+  const commissionUnassigned = filtered.reduce((sum, job) => {
+    const commission = getJobWorkerCommissionExpense(job);
+    if (commission <= 0) return sum;
+    return resolveTaggedWorkerId(job, workers) === null ? sum + commission : sum;
+  }, 0);
 
   return {
     commissionDue,
     commissionPaid,
-    commissionOutstanding: Math.max(0, commissionDue - commissionPaid),
+    commissionOutstanding: commissionDue - commissionPaid,
+    commissionUnassigned,
   };
+}
+
+/**
+ * The worker a job's commission belongs to, by id or by name within the same customer.
+ * `null` when nothing matches — that commission is owed to someone, but the data does not
+ * say who, so it cannot appear in a per-worker table.
+ */
+function resolveTaggedWorkerId(job: Job, workers: CommissionWorker[]): number | null {
+  if (typeof job.commissionWorkerId === 'number') return job.commissionWorkerId;
+
+  const workerName = job.commissionWorkerName?.trim() || '';
+  if (!workerName) return null;
+
+  const match = workers.find(
+    (worker) =>
+      worker.customerId === job.customerId &&
+      worker.name.toLowerCase() === workerName.toLowerCase()
+  );
+  return match ? match.id : null;
 }
 
 export function calculateWorkerCommissionSummary(
@@ -309,21 +362,13 @@ export function calculateWorkerCommissionSummary(
       return;
     }
 
-    let workerId = job.commissionWorkerId;
     const workerName = job.commissionWorkerName?.trim() || '';
+    const workerId = resolveTaggedWorkerId(job, workers);
 
-    if (typeof workerId !== 'number' && workerName) {
-      const match = workers.find(
-        (worker) =>
-          worker.customerId === job.customerId &&
-          worker.name.toLowerCase() === workerName.toLowerCase()
-      );
-      if (match) {
-        workerId = match.id;
-      }
-    }
-
-    if (typeof workerId !== 'number') {
+    // Untagged commission is real money owed, but to nobody this table can name.
+    // calculateCommissionMetrics reports it as `commissionUnassigned` so the headline
+    // and this table reconcile instead of silently differing.
+    if (workerId === null) {
       return;
     }
 
@@ -504,6 +549,42 @@ export function calculatePaymentMethodBreakdown(
     .sort((a, b) => b.amount - a.amount);
 }
 
+export interface PaymentModeTotals {
+  cash: number;
+  upi: number;
+  bank: number;
+  cheque: number;
+}
+
+/**
+ * Splits collected money by how it actually arrived.
+ *
+ * Reads the mode off each collection record rather than off `job.paymentMode`. The job
+ * column describes how a card was settled, so screens that used it reported a UPI voucher
+ * as Cash whenever the card row said Cash — and dropped the money entirely when the column
+ * was empty, leaving the mode strip short of the Received figure printed beside it.
+ */
+export function splitCollectionsByMode(records: CollectionRecord[]): PaymentModeTotals {
+  const totals: PaymentModeTotals = { cash: 0, upi: 0, bank: 0, cheque: 0 };
+
+  records.forEach((record) => {
+    if (record.paymentMode === 'Mixed' && record.breakdown) {
+      totals.cash += record.breakdown.cash || 0;
+      totals.upi += record.breakdown.upi || 0;
+      totals.bank += record.breakdown.bank || 0;
+      totals.cheque += record.breakdown.cheque || 0;
+      return;
+    }
+
+    if (record.paymentMode === 'UPI') totals.upi += record.amount;
+    else if (record.paymentMode === 'Bank') totals.bank += record.amount;
+    else if (record.paymentMode === 'Cheque') totals.cheque += record.amount;
+    else totals.cash += record.amount;
+  });
+
+  return totals;
+}
+
 export function calculateCollectionMethodBreakdown(
   jobs: Job[],
   payments: Payment[],
@@ -570,9 +651,31 @@ export function calculateCollectionMethodBreakdown(
 // OUTSTANDING BALANCE AGEING
 // ============================================================================
 
+/**
+ * Ages each job by what the payment ledger actually allocated to it.
+ *
+ * The old FIFO pass consumed a customer's whole receipts total oldest-bill-first, which
+ * ignored payment scope entirely: a voucher explicitly recorded against August work would
+ * silently retire a January bill, moving debt out of the 90+ band and inventing fresh debt
+ * in its place. The total came out right and the ageing — the entire point of the report —
+ * came out wrong, and it contradicted the drill-down modal, which was already scope-aware.
+ */
+function getAgeInDays(date: string, today: Date): number {
+  return Math.max(0, Math.floor((today.getTime() - new Date(`${date}T00:00:00`).getTime()) / 86400000));
+}
+
+function getAgeBandIndex(days: number): number {
+  if (days <= 7) return 0;
+  if (days <= 30) return 1;
+  if (days <= 60) return 2;
+  if (days <= 90) return 3;
+  return 4;
+}
+
 export function calculateOutstandingAgeing(
   jobs: Job[],
-  payments: Payment[]
+  payments: Payment[],
+  customers: Customer[] = []
 ): AgeingBucket[] {
   const today = new Date();
   const buckets: AgeingBucket[] = [
@@ -583,62 +686,56 @@ export function calculateOutstandingAgeing(
     { range: '90+ days',   amount: 0, percentage: 0, jobCount: 0, customerCount: 0 },
   ];
 
-  // Total received per customer including payment vouchers (proper deduplication)
-  const receivedByCustomer = new Map<number, number>();
-  buildCollectionEvents(jobs, payments).forEach((e) => {
-    receivedByCustomer.set(e.customerId, (receivedByCustomer.get(e.customerId) || 0) + (e.amount || 0));
+  const customerBuckets = new Map<number, Set<number>>();
+  const noteBand = (customerId: number, index: number, amount: number, isJob: boolean) => {
+    buckets[index].amount += amount;
+    if (isJob) buckets[index].jobCount += 1;
+    const seen = customerBuckets.get(customerId) ?? new Set<number>();
+    seen.add(index);
+    customerBuckets.set(customerId, seen);
+  };
+
+  calculateVoucherAwareJobOutstanding(jobs, payments).forEach(({ job, dueAmount }) => {
+    if (dueAmount <= 0) return;
+    noteBand(job.customerId, getAgeBandIndex(getAgeInDays(job.date, today)), dueAmount, true);
   });
 
-  const jobsByCustomer = new Map<number, Job[]>();
-  jobs.forEach((job) => {
-    if (!jobsByCustomer.has(job.customerId)) jobsByCustomer.set(job.customerId, []);
-    jobsByCustomer.get(job.customerId)!.push(job);
-  });
-
-  const customerBuckets = new Map<number, number[]>();
-
-  jobsByCustomer.forEach((customerJobs, customerId) => {
-    // FIFO: oldest bills are assumed paid first
-    const sortedJobs = [...customerJobs].sort((a, b) => a.date.localeCompare(b.date));
-    let remainingReceived = receivedByCustomer.get(customerId) || 0;
-
-    sortedJobs.forEach((job) => {
-      const jobBill = getJobFinalBillValue(job);
-      const paid = Math.min(jobBill, remainingReceived);
-      remainingReceived = Math.max(0, remainingReceived - paid);
-      const outstanding = jobBill - paid;
-      if (outstanding <= 0) return;
-
-      const days = Math.floor(
-        (today.getTime() - new Date(`${job.date}T00:00:00`).getTime()) / 86400000
-      );
-
-      let bucketIndex: number;
-      if (days <= 7) bucketIndex = 0;
-      else if (days <= 30) bucketIndex = 1;
-      else if (days <= 60) bucketIndex = 2;
-      else if (days <= 90) bucketIndex = 3;
-      else bucketIndex = 4;
-
-      buckets[bucketIndex].amount += outstanding;
-      buckets[bucketIndex].jobCount += 1;
-
-      if (!customerBuckets.has(customerId)) customerBuckets.set(customerId, []);
-      if (!customerBuckets.get(customerId)!.includes(bucketIndex)) {
-        customerBuckets.get(customerId)!.push(bucketIndex);
+  // Brought-forward balances predate every recorded job, so they age into the oldest band.
+  // Unapplied advances are a credit against the oldest debt, mirroring how receipts settle.
+  applyCarriedPositions(customers, (customerId, opening, advance) => {
+    if (opening > 0) noteBand(customerId, 4, opening, false);
+    if (advance > 0) {
+      let credit = advance;
+      for (let index = 4; index >= 0 && credit > 0; index--) {
+        const applied = Math.min(credit, buckets[index].amount);
+        buckets[index].amount -= applied;
+        credit -= applied;
       }
-    });
+    }
   });
 
   const totalOutstanding = buckets.reduce((sum, b) => sum + b.amount, 0);
   buckets.forEach((bucket, index) => {
     bucket.percentage = totalOutstanding > 0 ? (bucket.amount / totalOutstanding) * 100 : 0;
-    bucket.customerCount = Array.from(customerBuckets.values()).filter((bktList) =>
-      bktList.includes(index)
+    bucket.customerCount = Array.from(customerBuckets.values()).filter((seen) =>
+      seen.has(index)
     ).length;
   });
 
   return buckets.filter((b) => b.amount > 0);
+}
+
+/** Runs `visit` for every customer carrying an opening balance or an unapplied advance. */
+function applyCarriedPositions(
+  customers: Customer[],
+  visit: (customerId: number, openingBalance: number, advance: number) => void
+): void {
+  customers.forEach((customer) => {
+    const opening = Number(customer.openingBalance) || 0;
+    const advance = Number(customer.advanceBalance) || 0;
+    if (opening === 0 && advance === 0) return;
+    visit(customer.id, opening, advance);
+  });
 }
 
 export function calculateCustomerAgeing(
@@ -648,25 +745,12 @@ export function calculateCustomerAgeing(
 ): CustomerAgeingRow[] {
   const today = new Date();
   const rows = new Map<number, CustomerAgeingRow>();
+  const BANDS = ['current', 'band1', 'band2', 'band3', 'band4'] as const;
 
-  // Total received per customer including payment vouchers (proper deduplication)
-  const receivedByCustomer = new Map<number, number>();
-  buildCollectionEvents(jobs, payments).forEach((e) => {
-    receivedByCustomer.set(e.customerId, (receivedByCustomer.get(e.customerId) || 0) + (e.amount || 0));
-  });
-
-  const jobsByCustomer = new Map<number, Job[]>();
-  jobs.forEach((job) => {
-    if (!jobsByCustomer.has(job.customerId)) jobsByCustomer.set(job.customerId, []);
-    jobsByCustomer.get(job.customerId)!.push(job);
-  });
-
-  jobsByCustomer.forEach((customerJobs, customerId) => {
-    // FIFO: oldest bills are assumed paid first
-    const sortedJobs = [...customerJobs].sort((a, b) => a.date.localeCompare(b.date));
-    let remainingReceived = receivedByCustomer.get(customerId) || 0;
-
-    const row: CustomerAgeingRow = {
+  const rowFor = (customerId: number): CustomerAgeingRow => {
+    const existing = rows.get(customerId);
+    if (existing) return existing;
+    const created: CustomerAgeingRow = {
       customerId,
       customerName: customers.find((c) => c.id === customerId)?.name || 'Unknown',
       current: 0,
@@ -677,33 +761,38 @@ export function calculateCustomerAgeing(
       total: 0,
       oldestInvoiceDays: 0,
     };
+    rows.set(customerId, created);
+    return created;
+  };
 
-    sortedJobs.forEach((job) => {
-      const jobBill = getJobFinalBillValue(job);
-      const paid = Math.min(jobBill, remainingReceived);
-      remainingReceived = Math.max(0, remainingReceived - paid);
-      const outstanding = jobBill - paid;
-      if (outstanding <= 0) return;
-
-      const days = Math.max(
-        0,
-        Math.floor((today.getTime() - new Date(`${job.date}T00:00:00`).getTime()) / 86400000)
-      );
-
-      if (days <= 7) row.current += outstanding;
-      else if (days <= 30) row.band1 += outstanding;
-      else if (days <= 60) row.band2 += outstanding;
-      else if (days <= 90) row.band3 += outstanding;
-      else row.band4 += outstanding;
-
-      row.total += outstanding;
-      row.oldestInvoiceDays = Math.max(row.oldestInvoiceDays, days);
-    });
-
-    if (row.total > 0) rows.set(customerId, row);
+  calculateVoucherAwareJobOutstanding(jobs, payments).forEach(({ job, dueAmount }) => {
+    if (dueAmount <= 0) return;
+    const row = rowFor(job.customerId);
+    const days = getAgeInDays(job.date, today);
+    row[BANDS[getAgeBandIndex(days)]] += dueAmount;
+    row.oldestInvoiceDays = Math.max(row.oldestInvoiceDays, days);
   });
 
-  return Array.from(rows.values()).sort((a, b) => b.total - a.total);
+  applyCarriedPositions(customers, (customerId, opening, advance) => {
+    const row = rowFor(customerId);
+    if (opening > 0) row.band4 += opening;
+    if (advance > 0) {
+      let credit = advance;
+      for (let index = BANDS.length - 1; index >= 0 && credit > 0; index--) {
+        const applied = Math.min(credit, row[BANDS[index]]);
+        row[BANDS[index]] -= applied;
+        credit -= applied;
+      }
+    }
+  });
+
+  rows.forEach((row) => {
+    row.total = BANDS.reduce((sum, band) => sum + row[band], 0);
+  });
+
+  return Array.from(rows.values())
+    .filter((row) => row.total > 0)
+    .sort((a, b) => b.total - a.total);
 }
 
 // ============================================================================
@@ -887,8 +976,9 @@ export function calculateDailyCashFlow(
     });
   }
 
-  // Add job revenues and commissions
-  jobs.forEach((job) => {
+  // Add job revenues and commissions. Outstanding needs the full ledger, not the
+  // raw job.paidAmount column, or voucher-settled jobs still read as unpaid.
+  resolveJobPayments(jobs, payments).forEach((job) => {
     const flow = cashFlows.get(job.date);
     if (flow) {
       flow.revenue += getJobFinalBillValue(job);
@@ -912,8 +1002,10 @@ export function calculateDailyCashFlow(
   });
 
   // Add receipts (vouchers + job-paid entries) for the window
+  // Cash flow asks when money came through the door, so this is the one report that
+  // files collections by the day they were received rather than the work they settle.
   const fromStr = Array.from(cashFlows.keys()).sort()[0] || todayStr;
-  const events = buildCollectionEvents(jobs, payments, { from: fromStr, to: todayStr });
+  const events = buildCollectionEvents(jobs, payments, { from: fromStr, to: todayStr }, 'received');
   events.forEach((entry) => {
     const flow = cashFlows.get(entry.date);
     if (flow) {

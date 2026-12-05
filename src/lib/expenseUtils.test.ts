@@ -87,3 +87,17 @@ describe('expenseUtils', () => {
     expect(breakEven.marginOfSafety).toBe(0);
   });
 });
+
+describe('expense totals with Decimal strings as the API sends them', () => {
+  const stringExpenses = [
+    { id: 1, category: 'EB', description: 'x', amount: '1250.50', date: '2026-11-03', isRecurring: false },
+    { id: 2, category: 'Rent', description: 'y', amount: '300.00', date: '2026-11-05', isRecurring: true },
+  ] as unknown as Expense[];
+
+  it('adds them instead of concatenating', () => {
+    const metrics = calculateExpenseMetrics(stringExpenses, { from: '2026-11-01', to: '2026-11-30' });
+    expect(metrics.totalExpenses).toBe(1550.5);
+    expect(metrics.monthlyRecurring).toBe(300);
+    expect(metrics.expensesByCategory.EB).toBe(1250.5);
+  });
+});

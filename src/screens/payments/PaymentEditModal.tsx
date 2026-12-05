@@ -4,7 +4,8 @@ import { useToast } from '@/hooks/useToast';
 import { Modal } from '@/components/ui/Modal';
 import { formatCurrency } from '@/lib/currencyUtils';
 import { getPaymentDisplayId } from '@/lib/paymentUtils';
-import { getLocalDateString } from '@/lib/dateUtils';
+import { getPaymentAccountingRange } from '@/lib/customerBalanceUtils';
+import { formatDate, getLocalDateString } from '@/lib/dateUtils';
 import type { Payment } from '@/types';
 import './PaymentEditModal.css';
 
@@ -31,6 +32,9 @@ export function PaymentEditModal({
     payment?.paymentMode || 'Cash'
   );
   const [notes, setNotes] = useState(payment?.notes || '');
+  const [paymentForMonth, setPaymentForMonth] = useState(payment?.paymentForMonth || '');
+  const [paymentForFromDate, setPaymentForFromDate] = useState(payment?.paymentForFromDate || '');
+  const [paymentForDate, setPaymentForDate] = useState(payment?.paymentForDate || '');
   const [isSaving, setIsSaving] = useState(false);
   const [isDeleting, setIsDeleting] = useState(false);
 
@@ -41,8 +45,23 @@ export function PaymentEditModal({
       setPaymentDate(payment.date);
       setPaymentMode(payment.paymentMode);
       setNotes(payment.notes || '');
+      setPaymentForMonth(payment.paymentForMonth || '');
+      setPaymentForFromDate(payment.paymentForFromDate || '');
+      setPaymentForDate(payment.paymentForDate || '');
     }
   }, [payment, isOpen]);
+
+  const effectivePeriodHint = (() => {
+    const { from, to } = getPaymentAccountingRange({
+      date: paymentDate || today,
+      paymentForMonth: paymentForMonth || null,
+      paymentForDate: paymentForDate || null,
+      paymentForFromDate: paymentForFromDate || null,
+    });
+    return from === to
+      ? `currently counted on ${formatDate(from)}.`
+      : `currently counted across ${formatDate(from)} – ${formatDate(to)}.`;
+  })();
 
   const handleSave = async () => {
     if (!payment) return;
@@ -64,6 +83,11 @@ export function PaymentEditModal({
         date: paymentDate,
         paymentMode,
         notes: notes || undefined,
+        // null, not undefined — undefined is dropped from the request body and the
+        // backend keeps the old scope, making a wrong period impossible to remove.
+        paymentForMonth: paymentForMonth || null,
+        paymentForFromDate: paymentForFromDate || null,
+        paymentForDate: paymentForDate || null,
       });
       toast.success('Success', 'Payment updated successfully');
       onClose();
@@ -79,7 +103,7 @@ export function PaymentEditModal({
     if (!payment) return;
 
     const confirmed = window.confirm(
-      `Are you sure you want to delete this payment of ${formatCurrency(payment.amount)}?\n\nThis action cannot be undone.`
+      `Delete payment of ${formatCurrency(payment.amount)}?\n\nThis will remove the payment record. Customer balance and invoice amounts will be recalculated based on remaining payments.\n\nThis action cannot be undone.`
     );
 
     if (!confirmed) return;
@@ -163,6 +187,55 @@ export function PaymentEditModal({
             onChange={(e) => setNotes(e.target.value)}
             rows={3}
           />
+        </div>
+
+        <div className="form-group">
+          <label className="form-label">Payment Scope (Optional)</label>
+          <p className="form-hint">
+            The work period this payment settles. Leave all three blank and it counts against
+            the payment date instead — {effectivePeriodHint}
+          </p>
+
+          <div className="form-group">
+            <label className="form-label" htmlFor="edit-month">
+              For Month (YYYY-MM)
+            </label>
+            <input
+              id="edit-month"
+              type="text"
+              className="form-input"
+              placeholder="e.g., 2024-05"
+              value={paymentForMonth}
+              onChange={(e) => setPaymentForMonth(e.target.value)}
+              pattern="\d{4}-\d{2}"
+            />
+          </div>
+
+          <div className="form-group">
+            <label className="form-label" htmlFor="edit-from-date">
+              From Date (YYYY-MM-DD)
+            </label>
+            <input
+              id="edit-from-date"
+              type="date"
+              className="form-input"
+              value={paymentForFromDate}
+              onChange={(e) => setPaymentForFromDate(e.target.value)}
+            />
+          </div>
+
+          <div className="form-group">
+            <label className="form-label" htmlFor="edit-to-date">
+              To Date (YYYY-MM-DD)
+            </label>
+            <input
+              id="edit-to-date"
+              type="date"
+              className="form-input"
+              value={paymentForDate}
+              onChange={(e) => setPaymentForDate(e.target.value)}
+            />
+          </div>
         </div>
 
         <div className="payment-edit-actions">

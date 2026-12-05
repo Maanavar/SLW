@@ -9,13 +9,21 @@
   Expense,
   FollowUpOverview,
   Job,
+  JobCardPhoto,
   MonthLockStateResponse,
+  PhotoUpload,
+  RmpBillScanResult,
   Payment,
+  TdsRemittance,
+  AgentProfile,
+  TdsRegister,
   WorkType,
 } from '@/types';
+import type { RmpHandler } from '@/constants/domain';
 import ENV from './envConfig';
+import type { DeletedItem } from '@/hooks/useRecentlyDeletedQuery';
 
-type RequestOptions = RequestInit;
+type RequestOptions = RequestInit & { timeoutMs?: number };
 
 interface LogsResponse {
   total: number;
@@ -174,9 +182,10 @@ function getErrorMessage(body: unknown, status: number): string {
   return `Request failed (${status})`;
 }
 
-async function request<T = void>(path: string, options: RequestOptions = {}): Promise<T> {
+async function request<T = void>(path: string, requestOptions: RequestOptions = {}): Promise<T> {
+  const { timeoutMs = ENV.apiTimeout, ...options } = requestOptions;
   const controller = new AbortController();
-  const timeoutId = window.setTimeout(() => controller.abort(), ENV.apiTimeout);
+  const timeoutId = window.setTimeout(() => controller.abort(), timeoutMs);
 
   try {
     const headers = new Headers(options.headers || {});
@@ -209,7 +218,7 @@ async function request<T = void>(path: string, options: RequestOptions = {}): Pr
     return body as T;
   } catch (error) {
     if (error instanceof DOMException && error.name === 'AbortError') {
-      throw new Error(`Request timeout after ${ENV.apiTimeout}ms`);
+      throw new Error(`Request timeout after ${timeoutMs}ms`);
     }
     throw error;
   } finally {
@@ -281,6 +290,24 @@ export const apiClient = {
   getJobs: (params?: CustomerScopedParams) => request<Job[]>(appendQuery('/jobs', params ?? {})),
   getJobsPage: (params?: CustomerScopedParams & PaginationParams) =>
     request<PaginatedResponse<Job>>(appendQuery('/jobs/page', params ?? {})),
+  getScanStatus: () => request<{ mode: 'claude' | 'offline' }>('/job-card-photos/scan-status'),
+  // Reading a handwritten slip takes far longer than a normal request.
+  scanRmpBill: (photo: PhotoUpload) =>
+    request<RmpBillScanResult>('/job-card-photos/scan-rmp', {
+      method: 'POST',
+      body: JSON.stringify(photo),
+      timeoutMs: 120_000,
+    }),
+  getJobCardPhoto: (jobCardId: string) =>
+    request<{ photo: JobCardPhoto | null }>(`/job-card-photos/${encodeURIComponent(jobCardId)}`),
+  saveJobCardPhoto: (jobCardId: string, photo: PhotoUpload) =>
+    request<{ jobCardId: string; bytes: number }>(`/job-card-photos/${encodeURIComponent(jobCardId)}`, {
+      method: 'PUT',
+      body: JSON.stringify(photo),
+      timeoutMs: 60_000,
+    }),
+  getNextRmpBillNo: (handler: RmpHandler) =>
+    request<{ billNo: string }>(appendQuery('/jobs/next-bill-no', { handler })),
   createJob: (payload: Omit<Job, 'id' | 'createdAt'>) =>
     request<Job>('/jobs', {
       method: 'POST',
@@ -383,6 +410,32 @@ export const apiClient = {
       method: 'DELETE',
     }),
 
+  getRecentlyDeleted: () => request<DeletedItem[]>('/recently-deleted'),
+  restoreDeleted: (logId: number) =>
+    request<unknown>(`/recently-deleted/${logId}/restore`, { method: 'POST' }),
+  getTdsRegister: (from: string, to: string) =>
+    request<TdsRegister>(`/tds-remittances/register?from=${from}&to=${to}`),
+  getAgentProfiles: () => request<AgentProfile[]>('/agent-profiles'),
+  createAgentProfile: (payload: Partial<Omit<AgentProfile, 'id'>> & { name: string }) =>
+    request<AgentProfile>('/agent-profiles', { method: 'POST', body: JSON.stringify(payload) }),
+  updateAgentProfile: (id: number, payload: Partial<Omit<AgentProfile, 'id'>>) =>
+    request<AgentProfile>(`/agent-profiles/${id}`, { method: 'PUT', body: JSON.stringify(payload) }),
+  getTdsRemittances: () => request<TdsRemittance[]>('/tds-remittances'),
+  createTdsRemittance: (payload: Omit<TdsRemittance, 'id' | 'createdAt'>) =>
+    request<TdsRemittance>('/tds-remittances', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+  updateTdsRemittance: (id: number, payload: Partial<TdsRemittance>) =>
+    request<TdsRemittance>(`/tds-remittances/${id}`, {
+      method: 'PUT',
+      body: JSON.stringify(payload),
+    }),
+  deleteTdsRemittance: (id: number) =>
+    request<void>(`/tds-remittances/${id}`, {
+      method: 'DELETE',
+    }),
+
   getLogs: (params?: { limit?: number; offset?: number; entityType?: string; action?: string }) => {
     const search = new URLSearchParams();
     if (params?.limit) search.set('limit', String(params.limit));
@@ -431,7 +484,7 @@ export const apiClient = {
     request<void>(`/admin/month-locks/${monthKey}`, {
       method: 'DELETE',
     }),
-  setMonthLockOverride: (payload: { minutes: number; reason?: string | null }) =>
+  setMonthLockOverride: (payload: { minutes: number; reason: string; monthKeys?: string[] }) =>
     request('/admin/month-locks/override', {
       method: 'POST',
       body: JSON.stringify(payload),
@@ -448,9 +501,9 @@ export const apiClient = {
       method: 'POST',
       body: JSON.stringify({}),
     }),
-  restoreBackup: (fileName: string) =>
+  restoreBackup: (fileName: string, reason: string) =>
     request<{ ok: boolean; restoredFile: string }>('/admin/backups/restore', {
       method: 'POST',
-      body: JSON.stringify({ fileName }),
+      body: JSON.stringify({ fileName, reason }),
     }),
 };

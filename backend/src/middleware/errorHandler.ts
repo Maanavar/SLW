@@ -31,6 +31,28 @@ export function errorHandler(error: unknown, _req: Request, res: Response, _next
     });
   }
 
+  if (error instanceof Prisma.PrismaClientKnownRequestError) {
+    // Constraint failures are the caller's mistake, not a server fault.
+    if (error.code === 'P2002') {
+      return res.status(409).json({
+        error: 'A record with the same unique value already exists.',
+        code: error.code,
+      });
+    }
+    if (error.code === 'P2003') {
+      return res.status(409).json({
+        error: 'The referenced record does not exist, or this record is still in use.',
+        code: error.code,
+      });
+    }
+    if (error.code === 'P2025') {
+      return res.status(404).json({
+        error: 'Record not found.',
+        code: error.code,
+      });
+    }
+  }
+
   const correlationId = randomUUID();
   const message = error instanceof Error ? error.message : 'Unknown server error';
   console.error(`Unhandled error [${correlationId}]:`, error);

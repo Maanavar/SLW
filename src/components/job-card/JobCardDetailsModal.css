@@ -273,3 +273,19 @@
 }
 
 .jcd-btn-edit:hover { opacity: 0.9; }
+
+.jcd-btn-dc-photo {
+  margin-left: auto;
+  padding: 3px 10px;
+  border: 1px solid var(--accent-border);
+  border-radius: 6px;
+  background: var(--accent-soft);
+  color: var(--accent-text);
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.jcd-btn-dc-photo:hover {
+  border-color: var(--accent);
+}

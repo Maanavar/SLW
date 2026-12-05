@@ -1,5 +1,6 @@
 import request from 'supertest';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { bodyOf } from './testHelpers';
 
 const TEST_DATE = '2026-05-05';
 
@@ -47,8 +48,8 @@ describe('jobs CRUD', () => {
       .set('Cookie', sessionCookie)
       .send({ name: '__vitest_jobs_customer__', shortCode: 'VITJC', type: 'Monthly' });
     expect(customerRes.status).toBe(201);
-    testCustomerId = customerRes.body.id as number;
-  }, 20000);
+    testCustomerId = bodyOf(customerRes).id as number;
+  }, 30_000);
 
   afterAll(async () => {
     if (testJobId) {
@@ -79,10 +80,10 @@ describe('jobs CRUD', () => {
         date: TEST_DATE,
       });
     expect(res.status).toBe(201);
-    expect(res.body.customerId).toBe(testCustomerId);
-    expect(res.body.workTypeName).toBe('Test Work');
-    expect(typeof res.body.id).toBe('number');
-    testJobId = res.body.id as number;
+    expect(bodyOf(res).customerId).toBe(testCustomerId);
+    expect(bodyOf(res).workTypeName).toBe('Test Work');
+    expect(typeof bodyOf(res).id).toBe('number');
+    testJobId = bodyOf(res).id as number;
   });
 
   it('lists jobs filtered by customer (GET /api/jobs?customerId → 200)', async () => {
@@ -100,8 +101,8 @@ describe('jobs CRUD', () => {
       .get(`/api/jobs/page?customerId=${testCustomerId}&limit=10&offset=0`)
       .set('Cookie', sessionCookie);
     expect(res.status).toBe(200);
-    expect(typeof res.body.total).toBe('number');
-    expect(Array.isArray(res.body.items)).toBe(true);
+    expect(typeof bodyOf(res).total).toBe('number');
+    expect(Array.isArray(bodyOf(res).items)).toBe(true);
   });
 
   it('reads back the single job (GET /api/jobs/:id → 200)', async () => {
@@ -109,8 +110,8 @@ describe('jobs CRUD', () => {
       .get(`/api/jobs/${testJobId}`)
       .set('Cookie', sessionCookie);
     expect(res.status).toBe(200);
-    expect(res.body.id).toBe(testJobId);
-    expect(res.body.workTypeName).toBe('Test Work');
+    expect(bodyOf(res).id).toBe(testJobId);
+    expect(bodyOf(res).workTypeName).toBe('Test Work');
   });
 
   it('updates the job work type name (PUT /api/jobs/:id → 200)', async () => {
@@ -119,8 +120,8 @@ describe('jobs CRUD', () => {
       .set('Cookie', sessionCookie)
       .send({ workTypeName: 'Updated Work' });
     expect(res.status).toBe(200);
-    expect(res.body.workTypeName).toBe('Updated Work');
-    expect(res.body.id).toBe(testJobId);
+    expect(bodyOf(res).workTypeName).toBe('Updated Work');
+    expect(bodyOf(res).id).toBe(testJobId);
   });
 
   it('returns 404 for a non-existent job id', async () => {

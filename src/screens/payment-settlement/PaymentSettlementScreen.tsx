@@ -1,26 +1,22 @@
 import { useEffect, useMemo, useState } from 'react';
 import { useSearchParams } from 'react-router-dom';
 import { useDataStore } from '@/stores/dataStore';
+import { useResolvedJobs } from '@/hooks/useResolvedJobs';
 import { useCustomersQuery } from '@/hooks/useCustomersQuery';
 import { useToast } from '@/hooks/useToast';
 import { SearchableSelect } from '@/components/ui/SearchableSelect';
 import { Modal } from '@/components/ui/Modal';
 import { StatusBadge } from '@/components/ui/Badge';
+import { PaymentModeGroup, type PaymentMode as PaymentModeInput } from '@/components/ui/PaymentModeGroup';
 import { JobCardDetailsModal } from '@/components/job-card/JobCardDetailsModal';
 import { formatCurrency } from '@/lib/currencyUtils';
 import { getLocalDateString } from '@/lib/dateUtils';
+import { generateMeaningfulPaymentId } from '@/lib/paymentUtils';
 import {
   isMahalingamCustomerLabel,
   isRmpCustomer,
   isWwCustomer,
 } from '@/constants/customers';
-import {
-  getJobCardPaymentSummary,
-  getJobFinalBillValue,
-  getJobWorkerCommissionExpense,
-  groupJobsByCard,
-  isAgentWorkJob,
-} from '@/lib/jobUtils';
 import {
   getDateRangeWithOffset,
   getOffsetPeriodLabel,
@@ -30,29 +26,24 @@ import {
   type PeriodType,
   type SortOrder,
 } from '@/screens/finance/financeHelpers';
-import type { Job } from '@/types';
+import {
+  buildSettlementRows,
+  filterSettlementRows,
+  getJobDateRange,
+  sortSettlementRows,
+  summarizeSettlementRows,
+  sumMoney,
+  toMoney,
+  type SettlementRow,
+  type SettlementSortKey,
+} from './settlementUtils';
+import type { Payment } from '@/types';
+import { RMP_HANDLERS, type RmpHandler } from '@/constants/domain';
 import './PaymentSettlementScreen.css';
 import '../FinanceReports.css';
 
 type WorkFlowFilter = 'all' | 'slw_work' | 'agent_work';
-type HandlerFilter = 'all' | 'bhai' | 'raja';
-
-type SettlementSortKey =
-  | 'date'
-  | 'customer'
-  | 'card'
-  | 'billNo'
-  | 'dcNo'
-  | 'vehicleNo'
-  | 'work'
-  | 'flow'
-  | 'handler'
-  | 'amount'
-  | 'commission'
-  | 'finalBill'
-  | 'paid'
-  | 'pending'
-  | 'status';
+type HandlerFilter = 'all' | Lowercase<RmpHandler>;
 
 interface CustomerOption {
   id: number;
@@ -60,37 +51,7 @@ interface CustomerOption {
   shortCode: string;
 }
 
-interface SettlementRow {
-  key: string;
-  jobs: Job[];
-  customerId: number;
-  customerName: string;
-  customerCode: string;
-  date: string;
-  cardId: string;
-  billNo: string;
-  dcNo: string;
-  vehicleNo: string;
-  workSummary: string;
-  lineCount: number;
-  flowType: 'slw_work' | 'agent_work';
-  handler: string;
-  handlerTokens: string[];
-  amount: number;
-  commission: number;
-  finalBill: number;
-  paid: number;
-  pending: number;
-  status: 'Paid' | 'Pending' | 'Partially Paid';
-  agentCommissionIncome: number;
-  agentSettlementPending: number;
-}
-
 const ALL_CUSTOMERS: CustomerOption = { id: 0, name: 'Select customer', shortCode: '' };
-
-function normalizeText(value: string | null | undefined): string {
-  return (value || '').trim().toLowerCase();
-}
 
 function formatDateCell(dateStr: string): string {
   return new Date(`${dateStr}T00:00:00`).toLocaleDateString('en-IN', {
@@ -100,28 +61,16 @@ function formatDateCell(dateStr: string): string {
   });
 }
 
-function uniqueJoin(values: string[]): string {
-  return [...new Set(values.map((value) => value.trim()).filter(Boolean))].join(' / ');
-}
-
-function rowSearchText(row: SettlementRow): string {
-  return [
-    row.cardId,
-    row.customerName,
-    row.customerCode,
-    row.billNo,
-    row.dcNo,
-    row.vehicleNo,
-    row.workSummary,
-    row.handler,
-    row.flowType,
-  ]
-    .join(' ')
-    .toLowerCase();
-}
+const PAYMENT_MODE_MAP: Record<Exclude<PaymentModeInput, 'mixed'>, Payment['paymentMode']> = {
+  cash: 'Cash',
+  upi: 'UPI',
+  bank: 'Bank',
+  cheque: 'Cheque',
+};
 
 export function PaymentSettlementScreen() {
-  const { jobs, getCustomer, updateJob, ensureRangeLoaded } = useDataStore();
+  const { payments, getCustomer, addPayment, ensureRangeLoaded } = useDataStore();
+  const jobs = useResolvedJobs();
   const { data: customers = [] } = useCustomersQuery();
   const toast = useToast();
   const today = getLocalDateString(new Date());
@@ -145,6 +94,13 @@ export function PaymentSettlementScreen() {
   const [settlingCardKey, setSettlingCardKey] = useState<string | null>(null);
   const [settlementPreviewKey, setSettlementPreviewKey] = useState<string | null>(null);
   const [selectedRowKey, setSelectedRowKey] = useState<string | null>(null);
+  const [settlementPaymentMode, setSettlementPaymentMode] = useState<PaymentModeInput>('cash');
+  const [settlementPaymentDate, setSettlementPaymentDate] = useState(today);
+  const [settlementCash, setSettlementCash] = useState('');
+  const [settlementUPI, setSettlementUPI] = useState('');
+  const [settlementBank, setSettlementBank] = useState('');
+  const [settlementCheque, setSettlementCheque] = useState('');
+  const [settlementNotes, setSettlementNotes] = useState('');
 
   const dateRange = useMemo(() => {
     if (period === 'all') return undefined;
@@ -191,178 +147,36 @@ export function PaymentSettlementScreen() {
   const summaryColSpan = showExtendedColumns ? 5 : 2;
   const showFlowFilter = hasCustomerSelection && (isRmpCustomer(selectedCustomer.shortCode, selectedCustomer.name) || isWwCustomer(selectedCustomer.shortCode, selectedCustomer.name));
   const showHandlerFilter = hasCustomerSelection && isRmpCustomer(selectedCustomer.shortCode, selectedCustomer.name);
-  const rows = useMemo<SettlementRow[]>(() => {
-    const scopedJobs = dateRange
-      ? jobs.filter((job) => job.date >= dateRange.from && job.date <= dateRange.to)
-      : jobs;
+  const rows = useMemo<SettlementRow[]>(
+    () => buildSettlementRows(jobs, dateRange ?? null, getCustomer),
+    [dateRange, jobs, getCustomer]
+  );
 
-    return groupJobsByCard(scopedJobs).map((group) => {
-      const customer = getCustomer(group.primary.customerId);
-      const summary = getJobCardPaymentSummary(group.jobs);
-      const amount = group.jobs.reduce((sum, job) => sum + (Number(job.amount) || 0), 0);
-      const commission = group.jobs.reduce((sum, job) => sum + getJobWorkerCommissionExpense(job), 0);
-      const flowType = group.jobs.every((job) => isAgentWorkJob(job)) ? 'agent_work' : 'slw_work';
-      const handlerTokens = [
-        ...new Set(
-          group.jobs
-            .map((job) => normalizeText(job.rmpHandler || ''))
-            .filter(Boolean)
-        ),
-      ];
-      const handler = handlerTokens
-        .map((token) => (token === 'bhai' ? 'Bhai' : token === 'raja' ? 'Raja' : token))
-        .join(' / ') || '-';
-      const billNo = uniqueJoin(group.jobs.map((job) => job.billNo || ''));
-      const dcNo = uniqueJoin(group.jobs.map((job) => job.dcNo || ''));
-      const vehicleNo = uniqueJoin(group.jobs.map((job) => job.vehicleNo || ''));
-      const workSummary = group.jobs
-        .map((job) => `${job.workTypeName}${job.workName ? ` - ${job.workName}` : ''}`)
-        .slice(0, 2)
-        .join(', ');
-      const agentCommissionIncome = group.jobs.reduce(
-        (sum, job) => sum + (isAgentWorkJob(job) ? (Number(job.agentCommissionAmount) || 0) : 0),
-        0
-      );
-      const agentSettlementPending = group.jobs.reduce((sum, job) => {
-        if (!isAgentWorkJob(job)) return sum;
-        return (
-          sum +
-          Math.max(
-            0,
-            (Number(job.amount) || 0) -
-              (Number(job.agentCommissionAmount) || 0) -
-              (Number(job.agentTdsAmount) || 0) -
-              (Number(job.agentSettlementPaidAmount) || 0)
-          )
-        );
-      }, 0);
+  const visibleRows = useMemo(
+    () =>
+      hasCustomerSelection
+        ? filterSettlementRows(rows, {
+            customerId: selectedCustomerId,
+            flow: showFlowFilter ? flowFilter : 'all',
+            handler: showHandlerFilter ? handlerFilter : 'all',
+            search: searchText,
+          })
+        : [],
+    [
+      rows,
+      selectedCustomerId,
+      hasCustomerSelection,
+      flowFilter,
+      handlerFilter,
+      searchText,
+      showFlowFilter,
+      showHandlerFilter,
+    ]
+  );
 
-      return {
-        key: group.key,
-        jobs: group.jobs,
-        customerId: group.primary.customerId,
-        customerName: customer?.name || 'Unknown',
-        customerCode: customer?.shortCode || '',
-        date: group.primary.date,
-        cardId: group.primary.jobCardId || `LEGACY-${group.primary.id}`,
-        billNo,
-        dcNo,
-        vehicleNo,
-        workSummary,
-        lineCount: group.lineCount,
-        flowType,
-        handler,
-        handlerTokens,
-        amount,
-        commission,
-        finalBill: summary.finalBill,
-        paid: summary.paid,
-        pending: summary.pending,
-        status: summary.status,
-        agentCommissionIncome,
-        agentSettlementPending,
-      };
-    });
-  }, [dateRange, jobs, getCustomer]);
+  const sortedRows = useMemo(() => sortSettlementRows(visibleRows, tableSort), [visibleRows, tableSort]);
 
-  const visibleRows = useMemo(() => {
-    if (!hasCustomerSelection) return [];
-
-    const q = searchText.trim().toLowerCase();
-    return rows
-      .filter((row) => row.customerId === selectedCustomerId)
-      .filter((row) => {
-        if (!showFlowFilter || flowFilter === 'all') return true;
-        return row.flowType === flowFilter;
-      })
-      .filter((row) => {
-        if (!showHandlerFilter || handlerFilter === 'all') return true;
-        return row.handlerTokens.includes(handlerFilter);
-      })
-      .filter((row) => {
-        if (!q) return true;
-        return rowSearchText(row).includes(q);
-      });
-  }, [
-    rows,
-    selectedCustomerId,
-    hasCustomerSelection,
-    flowFilter,
-    handlerFilter,
-    searchText,
-    showFlowFilter,
-    showHandlerFilter,
-  ]);
-
-  const sortedRows = useMemo(() => {
-    if (!tableSort) return visibleRows;
-    const collator = new Intl.Collator('en-IN', { sensitivity: 'base', numeric: true });
-    const direction = tableSort.order === 'asc' ? 1 : -1;
-    return [...visibleRows].sort((a, b) => {
-      switch (tableSort.key) {
-        case 'date':
-          return a.date.localeCompare(b.date) * direction;
-        case 'customer':
-          return collator.compare(a.customerName, b.customerName) * direction;
-        case 'card':
-          return collator.compare(a.cardId, b.cardId) * direction;
-        case 'billNo':
-          return collator.compare(a.billNo, b.billNo) * direction;
-        case 'dcNo':
-          return collator.compare(a.dcNo, b.dcNo) * direction;
-        case 'vehicleNo':
-          return collator.compare(a.vehicleNo, b.vehicleNo) * direction;
-        case 'work':
-          return collator.compare(a.workSummary, b.workSummary) * direction;
-        case 'flow':
-          return collator.compare(a.flowType, b.flowType) * direction;
-        case 'handler':
-          return collator.compare(a.handler, b.handler) * direction;
-        case 'amount':
-          return (a.amount - b.amount) * direction;
-        case 'commission':
-          return (a.commission - b.commission) * direction;
-        case 'finalBill':
-          return (a.finalBill - b.finalBill) * direction;
-        case 'paid':
-          return (a.paid - b.paid) * direction;
-        case 'pending':
-          return (a.pending - b.pending) * direction;
-        case 'status': {
-          const rank: Record<SettlementRow['status'], number> = { Pending: 0, 'Partially Paid': 1, Paid: 2 };
-          return (rank[a.status] - rank[b.status]) * direction;
-        }
-        default:
-          return 0;
-      }
-    });
-  }, [visibleRows, tableSort]);
-
-  const totals = useMemo(() => {
-    return sortedRows.reduce(
-      (acc, row) => {
-        acc.cards += 1;
-        acc.amount += row.amount;
-        acc.commission += row.commission;
-        acc.finalBill += row.finalBill;
-        acc.paid += row.paid;
-        acc.pending += row.pending;
-        acc.agentCommissionIncome += row.agentCommissionIncome;
-        acc.agentSettlementPending += row.agentSettlementPending;
-        return acc;
-      },
-      {
-        cards: 0,
-        amount: 0,
-        commission: 0,
-        finalBill: 0,
-        paid: 0,
-        pending: 0,
-        agentCommissionIncome: 0,
-        agentSettlementPending: 0,
-      }
-    );
-  }, [sortedRows]);
+  const totals = useMemo(() => summarizeSettlementRows(sortedRows), [sortedRows]);
 
   const periodLabel = useMemo(() => {
     if (period === 'all') return 'All time';
@@ -373,25 +187,114 @@ export function PaymentSettlementScreen() {
     return getOffsetPeriodLabel(period, periodOffset);
   }, [period, periodOffset, dateRange]);
 
+  const resetSettlementEntry = () => {
+    setSettlementPaymentMode('cash');
+    setSettlementPaymentDate(today);
+    setSettlementCash('');
+    setSettlementUPI('');
+    setSettlementBank('');
+    setSettlementCheque('');
+    setSettlementNotes('');
+  };
+
+  const closeSettlementPreview = () => {
+    setSettlementPreviewKey(null);
+    resetSettlementEntry();
+  };
+
+  const settlementBreakdownTotal = useMemo(
+    () =>
+      sumMoney([
+        toMoney(settlementCash),
+        toMoney(settlementUPI),
+        toMoney(settlementBank),
+        toMoney(settlementCheque),
+      ]),
+    [settlementCash, settlementUPI, settlementBank, settlementCheque]
+  );
+
   const performSettlement = async (row: SettlementRow) => {
     if (row.pending <= 0.009) {
       toast.info('Nothing due', `${row.cardId} is already settled.`);
       return;
     }
 
+    if (settlementPaymentDate > today) {
+      toast.error('Error', 'Future payment date not allowed');
+      return;
+    }
+
+    const amountToSettle = Math.round((row.pending + Number.EPSILON) * 100) / 100;
+    let finalMode: Payment['paymentMode'] =
+      settlementPaymentMode === 'mixed'
+        ? 'Mixed'
+        : PAYMENT_MODE_MAP[settlementPaymentMode];
+    let breakdown: Payment['breakdown'] | undefined;
+
+    if (settlementPaymentMode === 'mixed') {
+      const cash = toMoney(settlementCash);
+      const upi = toMoney(settlementUPI);
+      const bank = toMoney(settlementBank);
+      const cheque = toMoney(settlementCheque);
+
+      if (Math.abs(settlementBreakdownTotal - amountToSettle) > 0.01) {
+        toast.error(
+          'Error',
+          `Mixed payment split must total ${formatCurrency(amountToSettle)}`
+        );
+        return;
+      }
+
+      breakdown = {
+        ...(cash > 0 && { cash }),
+        ...(upi > 0 && { upi }),
+        ...(bank > 0 && { bank }),
+        ...(cheque > 0 && { cheque }),
+      };
+
+      const usedModes = [
+        cash > 0 ? 'Cash' : null,
+        upi > 0 ? 'UPI' : null,
+        bank > 0 ? 'Bank' : null,
+        cheque > 0 ? 'Cheque' : null,
+      ].filter(Boolean) as Payment['paymentMode'][];
+
+      if (usedModes.length === 1) {
+        finalMode = usedModes[0];
+      }
+    }
+
     setSettlingCardKey(row.key);
     try {
-      await Promise.all(
-        row.jobs.map((job) =>
-          updateJob(job.id, {
-            paidAmount: getJobFinalBillValue(job),
-            paymentStatus: 'Paid',
-            paymentMode: 'Cash',
-          })
-        )
-      );
-      toast.success('Settled', `${row.cardId} marked paid.`);
-      setSettlementPreviewKey(null);
+      const customer = getCustomer(row.customerId);
+      const paymentCount = payments.filter(
+        (payment) => payment.date === settlementPaymentDate && payment.customerId === row.customerId
+      ).length;
+      const jobDateRange = getJobDateRange(row.jobs);
+      const sameMonth = jobDateRange.from.substring(0, 7) === jobDateRange.to.substring(0, 7);
+      const customNotes = settlementNotes.trim();
+      const notes = `From JobCard ${row.cardId}${customNotes ? ` - ${customNotes}` : ''}`;
+
+      const newPayment: Omit<Payment, 'id' | 'createdAt'> = {
+        customerId: row.customerId,
+        amount: amountToSettle,
+        paymentMode: finalMode,
+        breakdown,
+        date: settlementPaymentDate,
+        referenceNumber: customer
+          ? generateMeaningfulPaymentId(customer, settlementPaymentDate, paymentCount + 1)
+          : undefined,
+        paymentForMonth: sameMonth ? jobDateRange.from.substring(0, 7) : undefined,
+        paymentForFromDate: sameMonth ? undefined : jobDateRange.from,
+        paymentForDate: sameMonth ? undefined : jobDateRange.to,
+        notes,
+      };
+
+      await addPayment(newPayment);
+      // Job paidAmount is now calculated from payment records (single source of truth).
+      // We no longer write paidAmount as a side effect to prevent sync divergence.
+      toast.success('Settled', `${row.cardId} payment posted.`);
+      closeSettlementPreview();
     } catch (error) {
       toast.error('Error', error instanceof Error ? error.message : 'Failed to settle this job card');
     } finally {
@@ -406,8 +309,10 @@ export function PaymentSettlementScreen() {
   ];
   const handlerFilterOptions: Array<{ value: HandlerFilter; label: string }> = [
     { value: 'all', label: 'All' },
-    { value: 'bhai', label: 'Bhai' },
-    { value: 'raja', label: 'Raja' },
+    ...RMP_HANDLERS.map((name) => ({
+      value: name.toLowerCase() as HandlerFilter,
+      label: name,
+    })),
   ];
 
   const selectedRow = useMemo(
@@ -857,9 +762,10 @@ export function PaymentSettlementScreen() {
                     <td className="ta-c">
                   <button
                         type="button"
-                        className="settle-action-btn"
+                      className="settle-action-btn"
                         onClick={(e) => {
                           e.stopPropagation();
+                          resetSettlementEntry();
                           setSettlementPreviewKey(row.key);
                         }}
                         disabled={settlingCardKey === row.key || row.pending <= 0.009}
@@ -900,9 +806,9 @@ export function PaymentSettlementScreen() {
       {settlementPreviewRow ? (
         <Modal
           isOpen={Boolean(settlementPreviewRow)}
-          onClose={() => setSettlementPreviewKey(null)}
+          onClose={closeSettlementPreview}
           title="Confirm settlement"
-          subtitle="Review the card before posting the payment update."
+          subtitle="Review the card before posting the payment voucher."
           size="md"
           className="settle-preview-modal"
         >
@@ -946,15 +852,87 @@ export function PaymentSettlementScreen() {
             </div>
 
             <div className="settle-preview-note">
-              Settling this card updates every job line in the card, so payment status and balance
-              reports stay in sync.
+              Settling this card posts a payment voucher and updates every job line, so payment
+              history, card status, and balance reports stay in sync.
+            </div>
+
+            <div className="settle-payment-entry">
+              <div className="settle-payment-field">
+                <label className="settle-payment-label">Payment mode</label>
+                <PaymentModeGroup
+                  value={settlementPaymentMode}
+                  onChange={setSettlementPaymentMode}
+                />
+              </div>
+
+              {settlementPaymentMode === 'mixed' ? (
+                <div className="settle-payment-mixed">
+                  {[
+                    { id: 'settle-cash', label: 'Cash', value: settlementCash, set: setSettlementCash },
+                    { id: 'settle-upi', label: 'UPI', value: settlementUPI, set: setSettlementUPI },
+                    { id: 'settle-bank', label: 'Bank', value: settlementBank, set: setSettlementBank },
+                    { id: 'settle-cheque', label: 'Cheque', value: settlementCheque, set: setSettlementCheque },
+                  ].map(({ id, label, value, set }) => (
+                    <div key={id} className="settle-payment-field">
+                      <label className="settle-payment-label" htmlFor={id}>{label}</label>
+                      <input
+                        id={id}
+                        type="number"
+                        className="settle-payment-input"
+                        value={value}
+                        onChange={(event) => set(event.target.value)}
+                        step="0.01"
+                        min="0"
+                        placeholder="0.00"
+                      />
+                    </div>
+                  ))}
+                  <div
+                    className={`settle-breakdown-total${
+                      Math.abs(settlementBreakdownTotal - settlementPreviewRow.pending) <= 0.01
+                        ? ' is-balanced'
+                        : ''
+                    }`}
+                  >
+                    Split total {formatCurrency(settlementBreakdownTotal)} /{' '}
+                    {formatCurrency(settlementPreviewRow.pending)}
+                  </div>
+                </div>
+              ) : null}
+
+              <div className="settle-payment-grid">
+                <div className="settle-payment-field">
+                  <label className="settle-payment-label" htmlFor="settle-payment-date">Payment date</label>
+                  <input
+                    id="settle-payment-date"
+                    type="date"
+                    className="settle-payment-input"
+                    value={settlementPaymentDate}
+                    onChange={(event) => setSettlementPaymentDate(event.target.value)}
+                    max={today}
+                    required
+                  />
+                </div>
+                <div className="settle-payment-field">
+                  <label className="settle-payment-label" htmlFor="settle-notes">Notes</label>
+                  <input
+                    id="settle-notes"
+                    type="text"
+                    className="settle-payment-input"
+                    value={settlementNotes}
+                    onChange={(event) => setSettlementNotes(event.target.value)}
+                    maxLength={500}
+                    placeholder="Optional"
+                  />
+                </div>
+              </div>
             </div>
 
             <div className="settle-preview-actions">
               <button
                 type="button"
                 className="settle-reset-btn"
-                onClick={() => setSettlementPreviewKey(null)}
+                onClick={closeSettlementPreview}
               >
                 Cancel
               </button>

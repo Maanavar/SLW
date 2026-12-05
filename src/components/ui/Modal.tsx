@@ -25,6 +25,8 @@ export function Modal({
   const modalRef = useRef<HTMLDivElement>(null);
   const lastFocusedElementRef = useRef<HTMLElement | null>(null);
   const titleId = useId();
+  const onCloseRef = useRef(onClose);
+  onCloseRef.current = onClose;
 
   const focusFirstInteractiveElement = () => {
     const root = modalRef.current;
@@ -78,7 +80,7 @@ export function Modal({
 
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.key === 'Escape') {
-        onClose();
+        onCloseRef.current();
         return;
       }
       trapTabKey(event);
@@ -93,7 +95,7 @@ export function Modal({
       document.body.style.overflow = '';
       lastFocusedElementRef.current?.focus();
     };
-  }, [isOpen, onClose]);
+  }, [isOpen]);
 
   if (!isOpen) return null;
 
@@ -104,7 +106,7 @@ export function Modal({
   }
 
   return ReactDOM.createPortal(
-    <div className="modal-overlay" onClick={(e) => e.target === e.currentTarget && onClose()}>
+    <div className="modal-overlay" onMouseDown={(e) => e.target === e.currentTarget && onClose()}>
       <div
         ref={modalRef}
         className={`modal modal-${size} ${className}`}

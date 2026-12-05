@@ -7,6 +7,11 @@ import {
   isDcApplicableCustomer,
 } from '@/lib/jobUtils';
 import { useWorkTypesQuery } from '@/hooks/useWorkTypesQuery';
+import { useJobCardPhotoQuery } from '@/hooks/useJobCardPhotoQuery';
+import { isRmpCustomer } from '@/constants/customers';
+import { photoDataUrl } from '@/lib/imageUtils';
+import { DcPhotoViewer } from './DcPhotoViewer';
+import { useState } from 'react';
 import type { Customer, Job } from '@/types';
 import './JobCardDetailsModal.css';
 
@@ -36,6 +41,7 @@ export function JobCardDetailsModal({
   onEdit,
 }: JobCardDetailsModalProps) {
   const { data: workTypes = [] } = useWorkTypesQuery();
+  const [isDcPhotoOpen, setIsDcPhotoOpen] = useState(false);
 
   const sortedJobs =
     jobs?.length
@@ -47,6 +53,10 @@ export function JobCardDetailsModal({
     primary && (primary.dcNo || primary.vehicleNo || primary.dcDate || primary.dcApproval)
   );
   const shouldShowDc = isDcApplicableCustomer(customer) || hasDcValues;
+  const isRmpCard = Boolean(customer && isRmpCustomer(customer.shortCode, customer.name));
+  const photoQuery = useJobCardPhotoQuery(primary?.jobCardId ?? null, isOpen && isRmpCard);
+  const dcPhoto = photoQuery.data?.photo ?? null;
+  const dcPhotoSrc = dcPhoto ? photoDataUrl(dcPhoto.mimeType, dcPhoto.dataBase64) : null;
   const payment = getJobCardPaymentSummary(sortedJobs);
   const totalAmount     = sortedJobs.reduce((s, j) => s + (Number(j.amount) || 0), 0);
   const totalCommission = sortedJobs.reduce((s, j) => s + (Number(j.commissionAmount) || 0), 0);
@@ -173,9 +183,20 @@ export function JobCardDetailsModal({
                 {primary.dcDate   && <span>Date: <strong>{fmtDate(primary.dcDate)}</strong></span>}
                 {primary.vehicleNo && <span>Vehicle: <strong>{primary.vehicleNo}</strong></span>}
                 {primary.dcApproval && <span className="jcd-dc-exempt">DC-Exempt</span>}
+                {dcPhotoSrc && (
+                  <button type="button" className="jcd-btn-dc-photo" onClick={() => setIsDcPhotoOpen(true)}>
+                    View DC photo
+                  </button>
+                )}
               </div>
             </div>
           )}
+          <DcPhotoViewer
+            isOpen={isDcPhotoOpen}
+            onClose={() => setIsDcPhotoOpen(false)}
+            src={dcPhotoSrc}
+            subtitle={primary.dcNo ? `DC ${primary.dcNo}` : undefined}
+          />
 
           {/* ── Notes ── */}
           {primary.notes && (

@@ -4,118 +4,46 @@ import { useCustomersQuery } from '@/hooks/useCustomersQuery';
 import { useWorkTypesQuery } from '@/hooks/useWorkTypesQuery';
 import { formatCurrency } from '@/lib/currencyUtils';
 import { getLocalDateString } from '@/lib/dateUtils';
-import { getJobFinalBillValue, getJobPaidAmount, isMahalingamCustomer } from '@/lib/jobUtils';
+import { getJobFinalBillValue } from '@/lib/jobUtils';
 import { getPaymentEffectivePeriodKey } from '@/lib/reportUtils';
-import { isWagenAutosCustomerLabel } from '@/constants/customers';
+import {
+  calculateCustomerBalanceAmounts,
+  calculateOpeningBalanceForPeriod,
+  getAccountingPaymentsInRange,
+} from '@/lib/customerBalanceUtils';
+import {
+  SINGLE_MODE_LABELS,
+  buildPaymentScopeFields,
+  generateMeaningfulPaymentId,
+} from '@/lib/paymentUtils';
 import { SearchableSelect } from '@/components/ui/SearchableSelect';
+import { PaymentModeGroup, type PaymentMode } from '@/components/ui/PaymentModeGroup';
+import {
+  RecordPaymentModal,
+  type RecordPaymentPrefill,
+} from '@/screens/payments/RecordPaymentModal';
 import { useToast } from '@/hooks/useToast';
-import type { Customer, Job, WorkType } from '@/types';
+import type { Customer } from '@/types';
+import { RMP_HANDLERS, type RmpHandler } from '@/constants/domain';
+import {
+  calculateInvoicePaid,
+  calculateInvoiceTotals,
+  formatDate,
+  formatDateShort,
+  getCustomerGroup,
+  getMonthLabel,
+  getMonthRange,
+  isWagenAutosCustomer,
+  isWpCustomer,
+  resolveWorkLabel,
+  selectInvoiceJobs,
+} from './invoiceUtils';
 import './InvoiceScreen.css';
 
-// â”€â”€â”€ Customer group detection â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
-
-type CustomerGroup = 'rmp' | 'ww' | 'nm' | 'default';
-
-function getCustomerGroup(customer: Customer): CustomerGroup {
-  // Explicit field takes priority over shortCode heuristic
-  if (customer.invoiceGroup) return customer.invoiceGroup;
-  const code = customer.shortCode.toUpperCase().trim();
-  if (code === 'RMP') return 'rmp';
-  if (code === 'WW') return 'ww';
-  if (isMahalingamCustomer(customer)) return 'nm';
-  return 'default';
-}
-
-// â”€â”€â”€ Work type full name lookup â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
-// job.workTypeName = full name (what we want to display)
-// job.workName     = shortCode (never use as display text)
-//
-// resolveWorkTypeName cross-checks against the live workTypes store so that
-// any shortCode or legacy abbreviated value is expanded to the current full name.
-
-function resolveWorkTypeName(rawName: string, workTypes: WorkType[]): string {
-  if (!rawName) return '-';
-  const lower = rawName.toLowerCase().trim();
-
-  // 1. Exact match on full name (most common path)
-  const byName = workTypes.find((wt) => wt.name.toLowerCase() === lower);
-  if (byName) return byName.name;
-
-  // 2. Exact match on shortCode (handles legacy entries stored as code)
-  const byCode = workTypes.find((wt) => wt.shortCode.toLowerCase() === lower);
-  if (byCode) return byCode.name;
-
-  // 3. Partial prefix match â€” handles cases where only the first word(s) were
-  //    stored (e.g. "Surface" expanding to "Surface Grinding")
-  const byPrefix = workTypes.find((wt) => wt.name.toLowerCase().startsWith(lower + ' '));
-  if (byPrefix) return byPrefix.name;
-
-  // 4. Return the raw value as-is (best effort for truly unknown entries)
-  return rawName;
-}
-
-function resolveWorkLabel(job: Job, workTypes: WorkType[]): string {
-  const base = resolveWorkTypeName(job.workTypeName || job.workName || '', workTypes);
-  return (job.workMode === 'Spot' || job.isSpotWork) ? `${base} (Spot)` : base;
-}
-
-// â”€â”€â”€ Date helpers â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
-
-function getMonthRange(month: string): { start: string; end: string } {
-  const [year, m] = month.split('-').map(Number);
-  const start = `${year}-${String(m).padStart(2, '0')}-01`;
-  const lastDay = new Date(year, m, 0).getDate();
-  const end = `${year}-${String(m).padStart(2, '0')}-${String(lastDay).padStart(2, '0')}`;
-  return { start, end };
-}
-
-function getMonthLabel(month: string): string {
-  const [year, m] = month.split('-').map(Number);
-  return new Date(year, m - 1, 1).toLocaleDateString('en-IN', { month: 'long', year: 'numeric' });
-}
-
-function formatDate(dateStr: string): string {
-  if (!dateStr) return '-';
-  const [year, month, day] = dateStr.split('-').map(Number);
-  return new Date(year, month - 1, day).toLocaleDateString('en-IN', {
-    day: '2-digit',
-    month: 'short',
-    year: 'numeric',
-  });
-}
-
-function formatDateShort(dateStr: string): string {
-  if (!dateStr) return '-';
-  const [year, month, day] = dateStr.split('-').map(Number);
-  return new Date(year, month - 1, day).toLocaleDateString('en-IN', {
-    day: '2-digit',
-    month: 'short',
-  });
-}
-
-function isWpCustomer(customer: Customer | null): boolean {
-  if (!customer) return false;
-  const code = (customer.shortCode || '').trim().toUpperCase();
-  const name = (customer.name || '').trim().toUpperCase();
-  return code === 'WP' || name === 'WP' || name.startsWith('WP ');
-}
-
-function isWagenAutosCustomer(customer: Customer | null): boolean {
-  if (!customer) return false;
-  return isWagenAutosCustomerLabel(customer.name, customer.shortCode);
-}
-
-function getBillNumberSortValue(value?: string): number {
-  if (!value) return Number.MAX_SAFE_INTEGER;
-  const match = value.match(/\d+/);
-  if (!match) return Number.MAX_SAFE_INTEGER;
-  const parsed = Number.parseInt(match[0], 10);
-  return Number.isFinite(parsed) ? parsed : Number.MAX_SAFE_INTEGER;
-}
 // â”€â”€â”€ Main screen â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
 
 export function InvoiceScreen() {
-  const { jobs, payments, ensureRangeLoaded } = useDataStore();
+  const { jobs, payments, addPayment, ensureRangeLoaded } = useDataStore();
   const { data: customers = [] } = useCustomersQuery();
   const { data: workTypes = [] } = useWorkTypesQuery();
   const invoiceRef = useRef<HTMLDivElement>(null);
@@ -128,21 +56,13 @@ export function InvoiceScreen() {
   const [selectedMonth, setSelectedMonth] = useState(currentMonth);
   const [rangeFrom, setRangeFrom] = useState('');
   const [rangeTo, setRangeTo] = useState(today);
-  const [rmpHandlerFilter, setRmpHandlerFilter] = useState<'all' | 'bhai' | 'raja'>('all');
+  const [monthlyPeriodMode, setMonthlyPeriodMode] = useState<'month' | 'range'>('month');
+  const [rmpHandlerFilter, setRmpHandlerFilter] = useState<'all' | RmpHandler>('all');
 
   // Compute per-customer outstanding balance (all-time) for sort order
   const customerBalanceMap = useMemo(() => {
-    const map = new Map<number, number>();
-    for (const c of customers) {
-      const billed = jobs
-        .filter((j) => j.customerId === c.id)
-        .reduce((s, j) => s + getJobFinalBillValue(j), 0);
-      const paid = payments
-        .filter((p) => p.customerId === c.id)
-        .reduce((s, p) => s + (Number(p.amount) || 0), 0);
-      map.set(c.id, Math.max(0, billed - paid));
-    }
-    return map;
+    const rows = calculateCustomerBalanceAmounts(customers, jobs, payments);
+    return new Map(Array.from(rows.values()).map((row) => [row.customerId, row.balance]));
   }, [customers, jobs, payments]);
 
   // Monthly + Invoice are always shown; Party-Credit only when unpaid balance exists.
@@ -160,18 +80,29 @@ export function InvoiceScreen() {
   );
 
   const isMonthly = selectedCustomer?.type === 'Monthly';
+  const isMonthPeriod = isMonthly && monthlyPeriodMode === 'month';
+
+  const handleMonthlyPeriodModeChange = (mode: 'month' | 'range') => {
+    if (mode === 'range' && monthlyPeriodMode === 'month') {
+      // Start the range on the month that was being viewed so the switch doesn't jump periods.
+      const r = getMonthRange(selectedMonth);
+      setRangeFrom(r.start);
+      setRangeTo(r.end > today ? today : r.end);
+    }
+    setMonthlyPeriodMode(mode);
+  };
   const customerGroup = selectedCustomer ? getCustomerGroup(selectedCustomer) : 'default';
   const isDcGroup = customerGroup === 'rmp' || customerGroup === 'ww' || customerGroup === 'nm';
   const hidePreviousBalance = isWpCustomer(selectedCustomer) || isWagenAutosCustomer(selectedCustomer);
 
   const { periodStart, periodEnd } = useMemo(() => {
     if (!selectedCustomer) return { periodStart: '', periodEnd: '' };
-    if (isMonthly) {
+    if (isMonthPeriod) {
       const r = getMonthRange(selectedMonth);
       return { periodStart: r.start, periodEnd: r.end };
     }
     return { periodStart: rangeFrom, periodEnd: rangeTo };
-  }, [selectedCustomer, isMonthly, selectedMonth, rangeFrom, rangeTo]);
+  }, [selectedCustomer, isMonthPeriod, selectedMonth, rangeFrom, rangeTo]);
 
   useEffect(() => {
     if (!periodStart || !periodEnd) return;
@@ -189,112 +120,153 @@ export function InvoiceScreen() {
   );
 
   const periodJobs = useMemo(
-    () =>
-      [...customerJobs.filter((j) => {
-        if (!periodStart || j.date < periodStart || j.date > periodEnd) return false;
-        if (customerGroup === 'rmp' && rmpHandlerFilter !== 'all') {
-          const handler = (j.rmpHandler ?? '').toLowerCase();
-          if (rmpHandlerFilter === 'bhai' && handler !== 'bhai') return false;
-          if (rmpHandlerFilter === 'raja' && handler !== 'raja') return false;
-        }
-        return true;
-      })].sort(
-        (a, b) => {
-          if (customerGroup === 'rmp') {
-            const billDiff = getBillNumberSortValue(a.billNo) - getBillNumberSortValue(b.billNo);
-            if (billDiff !== 0) return billDiff;
-            const billLabelDiff = (a.billNo ?? '').localeCompare(b.billNo ?? '', undefined, {
-              numeric: true,
-              sensitivity: 'base',
-            });
-            if (billLabelDiff !== 0) return billLabelDiff;
-          }
-          const d = a.date.localeCompare(b.date);
-          if (d !== 0) return d;
-          return (a.billNo ?? '').localeCompare(b.billNo ?? '', undefined, {
-            numeric: true,
-            sensitivity: 'base',
-          });
-        }
-      ),
+    () => selectInvoiceJobs(customerJobs, { periodStart, periodEnd, customerGroup, rmpHandlerFilter }),
     [customerJobs, periodStart, periodEnd, customerGroup, rmpHandlerFilter]
   );
 
   const periodPayments = useMemo(() => {
     if (!periodStart) return [];
-    const periodMonthKey = periodStart.substring(0, 7);
-    return customerPayments.filter((p) => {
-      const effectiveKey = getPaymentEffectivePeriodKey(p);
+    if (isMonthPeriod) {
       // For monthly billing, match by effective accounting period month
-      if (isMonthly) return effectiveKey === periodMonthKey;
-      // For date-range billing, match by physical date within range (as before)
-      return p.date >= periodStart && p.date <= periodEnd;
-    });
-  }, [customerPayments, periodStart, periodEnd, isMonthly]);
+      const periodMonthKey = periodStart.substring(0, 7);
+      return customerPayments.filter((p) => getPaymentEffectivePeriodKey(p) === periodMonthKey);
+    }
+    // For date-range billing, match by the payment's accounting range so explicit
+    // scope (paymentForMonth / paymentForDate / paymentForFromDate) overrides the
+    // physical payment date — payments scoped to other periods stay out.
+    return getAccountingPaymentsInRange(customerPayments, { from: periodStart, to: periodEnd });
+  }, [customerPayments, periodStart, periodEnd, isMonthPeriod]);
+
+  const periodResidualPaid = useMemo(
+    () =>
+      selectedCustomer && periodStart
+        ? calculateInvoicePaid(selectedCustomer.id, customerJobs, customerPayments, periodJobs, {
+            from: periodStart,
+            to: periodEnd,
+          })
+        : 0,
+    [customerJobs, customerPayments, periodJobs, periodStart, periodEnd, selectedCustomer]
+  );
 
   // Old balance: openingBalance (from customer profile) + total billed before period start - total paid before period start
   const oldBalance = useMemo(() => {
-    if (!periodStart) return 0;
-    const periodMonthKey = periodStart.substring(0, 7);
-    const priorJobs = customerJobs.filter((j) => j.date < periodStart);
-    const billedBefore = priorJobs.reduce((s, j) => s + getJobFinalBillValue(j), 0);
-
-    let paidBefore: number;
-    if (customerPayments.length > 0) {
-      // Customer uses payment vouchers — use them as authoritative source.
-      // For monthly customers, attribute each payment to its effective accounting month so that a
-      // payment physically received on June 1 *for May* reduces the May balance, not June's.
-      // For date-range customers, use the physical payment date as before.
-      paidBefore = customerPayments
-        .filter((p) => {
-          if (isMonthly) return getPaymentEffectivePeriodKey(p) < periodMonthKey;
-          return p.date < periodStart;
-        })
-        .reduce((s, p) => s + (Number(p.amount) || 0), 0);
-    } else {
-      // Legacy customer with no payment vouchers — fall back to job-level paid amounts
-      // to avoid treating all prior paid jobs as unpaid (which inflates old balance).
-      paidBefore = priorJobs.reduce((s, j) => s + getJobPaidAmount(j), 0);
-    }
-
-    return (Number(selectedCustomer?.openingBalance) || 0) + billedBefore - paidBefore;
-  }, [customerJobs, customerPayments, periodStart, selectedCustomer, isMonthly]);
-
-  const periodTotal = useMemo(
-    () => periodJobs.reduce((s, j) => s + getJobFinalBillValue(j), 0),
-    [periodJobs]
-  );
+    if (!selectedCustomer) return 0;
+    return calculateOpeningBalanceForPeriod(customerJobs, customerPayments, {
+      customerId: selectedCustomer.id,
+      periodStart,
+      openingBalance: Number(selectedCustomer.openingBalance) || 0,
+    });
+  }, [customerJobs, customerPayments, periodStart, selectedCustomer]);
 
   const paymentsReceived = useMemo(
-    () => periodPayments.reduce((s, p) => s + (Number(p.amount) || 0), 0),
-    [periodPayments]
+    () => periodResidualPaid,
+    [periodResidualPaid]
   );
 
   // Payments in this period that have no explicit scope — they landed here via physical date fallback.
   // We surface a warning so the user knows these may be misattributed if they were meant for another period.
   const unscopedPeriodPaymentCount = useMemo(() => {
-    if (!isMonthly) return 0;
+    if (!isMonthPeriod) return 0;
     return periodPayments.filter(
       (p) => !p.paymentForMonth && !p.paymentForDate && !p.paymentForFromDate
     ).length;
-  }, [periodPayments, isMonthly]);
+  }, [periodPayments, isMonthPeriod]);
 
   // For DC group customers, old balance isn't aggregated (invoice is per-period)
-  const grossTotal = isDcGroup || hidePreviousBalance ? periodTotal : oldBalance + periodTotal;
-  const balanceDue = grossTotal - paymentsReceived;
+  const { periodTotal, balanceDue } = calculateInvoiceTotals({
+    invoicedJobs: periodJobs,
+    oldBalance,
+    paymentsReceived,
+    excludePreviousBalance: isDcGroup || hidePreviousBalance,
+  });
 
   const periodLabel = useMemo(() => {
     if (!selectedCustomer) return '';
-    if (isMonthly) return getMonthLabel(selectedMonth);
+    if (isMonthPeriod) return getMonthLabel(selectedMonth);
     if (rangeFrom && rangeTo) return `${formatDate(rangeFrom)} - ${formatDate(rangeTo)}`;
     return '';
-  }, [selectedCustomer, isMonthly, selectedMonth, rangeFrom, rangeTo]);
+  }, [selectedCustomer, isMonthPeriod, selectedMonth, rangeFrom, rangeTo]);
 
   const invoiceNumber = selectedCustomer
     ? `INV-${today.replace(/-/g, '')}-${String(selectedCustomer.id).padStart(3, '0')}`
     : '';
 
   const canGenerate = !!(selectedCustomer && periodStart && periodEnd);
+
+  // ── Quick pay ────────────────────────────────────────────────────────────────
+  // Scoped to the invoiced period, never to Balance Due: Balance Due carries the old
+  // balance forward, and crediting that whole sum to this period would report it as
+  // over-collected while the earlier period stays open.
+  const periodOutstanding = Math.max(0, periodTotal - paymentsReceived);
+  const quickScope = isMonthPeriod ? 'month' : 'range';
+
+  const [quickAmount, setQuickAmount] = useState('');
+  const [quickMode, setQuickMode] = useState<Exclude<PaymentMode, 'mixed'>>('cash');
+  const [quickDate, setQuickDate] = useState(today);
+  const [isRecording, setIsRecording] = useState(false);
+  const [isPayModalOpen, setIsPayModalOpen] = useState(false);
+
+  useEffect(() => {
+    setQuickAmount(periodOutstanding > 0 ? String(periodOutstanding) : '');
+    setQuickDate(today);
+  }, [selectedCustomer?.id, periodStart, periodEnd, periodOutstanding, today]);
+
+  const payPrefill = useMemo<RecordPaymentPrefill>(
+    () => ({
+      customer: selectedCustomer,
+      // Nothing left in this period means the money is for earlier work, so we hand the
+      // modal an unset scope rather than silently misfiling it here.
+      scope: periodOutstanding > 0 ? quickScope : 'manual',
+      month: selectedMonth,
+      rangeFrom: periodStart,
+      rangeTo: periodEnd,
+      amount: periodOutstanding > 0 ? periodOutstanding : Math.max(0, balanceDue),
+    }),
+    [selectedCustomer, periodOutstanding, quickScope, selectedMonth, periodStart, periodEnd, balanceDue]
+  );
+
+  const handleQuickModeChange = (mode: PaymentMode) => {
+    // A split payment needs the breakdown fields, which only the full form has.
+    if (mode === 'mixed') { setIsPayModalOpen(true); return; }
+    setQuickMode(mode);
+  };
+
+  const handleQuickPay = async () => {
+    if (!selectedCustomer || !canGenerate) return;
+
+    const amount = parseFloat(quickAmount) || 0;
+    if (amount <= 0) { toast.error('Error', 'Enter an amount greater than 0'); return; }
+    if (quickDate > today) { toast.error('Error', 'Future payment date not allowed'); return; }
+    if (amount < periodOutstanding) {
+      toast.error('Partial payment', 'Quick pay settles the whole period. Use More options for a partial amount.');
+      return;
+    }
+
+    setIsRecording(true);
+    try {
+      const sequence =
+        payments.filter((p) => p.date === quickDate && p.customerId === selectedCustomer.id).length + 1;
+
+      await addPayment({
+        customerId: selectedCustomer.id,
+        amount,
+        paymentMode: SINGLE_MODE_LABELS[quickMode],
+        date: quickDate,
+        referenceNumber: generateMeaningfulPaymentId(selectedCustomer, quickDate, sequence),
+        ...buildPaymentScopeFields(quickScope, {
+          month: selectedMonth,
+          from: periodStart,
+          to: periodEnd,
+        }),
+      });
+
+      toast.success('Payment recorded', `${formatCurrency(amount)} — ${selectedCustomer.name}, ${periodLabel}`);
+    } catch (err) {
+      toast.error('Error', err instanceof Error ? err.message : 'Failed to record payment');
+    } finally {
+      setIsRecording(false);
+    }
+  };
 
   const handlePrint = () => window.print();
 
@@ -399,7 +371,9 @@ export function InvoiceScreen() {
     const cust = (selectedCustomer?.shortCode || selectedCustomer?.name || 'customer')
       .replace(/\s+/g, '-')
       .toLowerCase();
-    return `invoice-${cust}-${selectedMonth || today.substring(0, 7)}`;
+    return isMonthPeriod
+      ? `invoice-${cust}-${selectedMonth || today.substring(0, 7)}`
+      : `invoice-${cust}-${periodStart}_${periodEnd}`;
   };
 
   const handleShareWhatsAppPng = async () => {
@@ -520,10 +494,10 @@ export function InvoiceScreen() {
       ty += 6;
     };
 
+    addTotalRow('Period Total', formatCurrency(periodTotal));
     if (!isDcGroup && !hidePreviousBalance && oldBalance > 0) {
       addTotalRow('Previous Balance', formatCurrency(oldBalance));
     }
-    addTotalRow('Period Total', formatCurrency(periodTotal));
     if (paymentsReceived > 0) {
       addTotalRow('Payments Received', `- ${formatCurrency(paymentsReceived)}`);
     }
@@ -578,6 +552,22 @@ export function InvoiceScreen() {
 
         {selectedCustomer && isMonthly && (
           <div className="inv-field">
+            <label className="inv-label">Billing Period</label>
+            <div className="inv-handler-filter" role="group" aria-label="Billing period type">
+              {([['month', 'Month'], ['range', 'Date range']] as const).map(([mode, label]) => (
+                <button key={mode} type="button"
+                  className={`inv-handler-btn${monthlyPeriodMode === mode ? ' active' : ''}`}
+                  aria-pressed={monthlyPeriodMode === mode}
+                  onClick={() => handleMonthlyPeriodModeChange(mode)}>
+                  {label}
+                </button>
+              ))}
+            </div>
+          </div>
+        )}
+
+        {selectedCustomer && isMonthPeriod && (
+          <div className="inv-field">
             <label className="inv-label">Billing Month</label>
             <div className={`inv-month-highlight${selectedMonth === currentMonth ? ' is-current' : ''}`}>
               {selectedMonth === currentMonth ? 'Current billing month' : `Selected: ${getMonthLabel(selectedMonth)}`}
@@ -617,18 +607,18 @@ export function InvoiceScreen() {
           <div className="inv-field">
             <label className="inv-label">RMP Handler</label>
             <div className="inv-handler-filter">
-              {(['all', 'bhai', 'raja'] as const).map(h => (
+              {(['all', ...RMP_HANDLERS] as const).map(h => (
                 <button key={h} type="button"
                   className={`inv-handler-btn${rmpHandlerFilter === h ? ' active' : ''}`}
                   onClick={() => setRmpHandlerFilter(h)}>
-                  {h === 'all' ? 'All' : h === 'bhai' ? 'Bhai' : 'Raja'}
+                  {h === 'all' ? 'All' : h}
                 </button>
               ))}
             </div>
           </div>
         )}
 
-        {selectedCustomer && !isMonthly && (
+        {selectedCustomer && !isMonthPeriod && (
           <>
             <div className="inv-field">
               <label className="inv-label">From</label>
@@ -694,6 +684,79 @@ export function InvoiceScreen() {
                 <span className="inv-summary-value numeric">{formatCurrency(balanceDue)}</span>
               </div>
             </div>
+
+            {balanceDue > 0 && (
+              <div className="inv-pay">
+                <div className="inv-pay-head">
+                  <span className="inv-pay-title">Record Payment</span>
+                  <span className="inv-pay-scope">
+                    {isMonthPeriod ? getMonthLabel(selectedMonth) : `${formatDateShort(periodStart)} – ${formatDateShort(periodEnd)}`}
+                  </span>
+                </div>
+
+                {periodOutstanding > 0 ? (
+                  <>
+                    <div className="inv-pay-row">
+                      <input
+                        type="number"
+                        className="inv-input inv-pay-amt"
+                        value={quickAmount}
+                        onChange={(e) => setQuickAmount(e.target.value)}
+                        min="0"
+                        step="0.01"
+                        aria-label="Payment amount"
+                        title="Payment amount"
+                      />
+                      <input
+                        type="date"
+                        className="inv-input inv-pay-date"
+                        value={quickDate}
+                        max={today}
+                        onChange={(e) => setQuickDate(e.target.value)}
+                        aria-label="Payment date"
+                        title="Payment date"
+                      />
+                    </div>
+
+                    <PaymentModeGroup value={quickMode} onChange={handleQuickModeChange} disabled={isRecording} />
+
+                    <button
+                      type="button"
+                      className="inv-pay-btn"
+                      onClick={() => void handleQuickPay()}
+                      disabled={isRecording}
+                    >
+                      {isRecording ? 'Recording…' : `Record ${formatCurrency(parseFloat(quickAmount) || 0)}`}
+                    </button>
+
+                    {(parseFloat(quickAmount) || 0) > periodOutstanding ? (
+                      <p className="inv-pay-warn">
+                        That is more than this period's {formatCurrency(periodOutstanding)} of work. The whole amount
+                        is credited here, so this period will read as over-collected and the older dues it was meant
+                        for will stay open. Record the excess against its own period instead.
+                      </p>
+                    ) : (
+                      <p className="inv-pay-note">
+                        Credited to {isMonthPeriod ? getMonthLabel(selectedMonth) : 'this date range'} — the period of the
+                        work it settles.
+                        {!isDcGroup && !hidePreviousBalance && oldBalance > 0 &&
+                          ` Old balance of ${formatCurrency(oldBalance)} is not included.`}
+                      </p>
+                    )}
+                  </>
+                ) : (
+                  <p className="inv-pay-note">
+                    This period is fully settled. The {formatCurrency(balanceDue)} due is carried from earlier work —
+                    record it against the period it belongs to.
+                  </p>
+                )}
+
+                <button type="button" className="inv-pay-more" onClick={() => setIsPayModalOpen(true)}>
+                  More options — mixed modes, partial amounts, notes
+                </button>
+              </div>
+            )}
+
             <button type="button" className="inv-print-btn" onClick={handlePrint}>
               <svg
                 width="14"
@@ -870,6 +933,13 @@ export function InvoiceScreen() {
 
             {/* â”€â”€ Totals â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€ */}
             <div className="inv-totals">
+              <div className="inv-total-row">
+                <span className="inv-total-label">
+                  {isMonthPeriod ? 'This Month' : 'This Period'} Total
+                </span>
+                <span className="inv-total-value numeric">{formatCurrency(periodTotal)}</span>
+              </div>
+
               {/* Old balance line â€” default customers only */}
               {!isDcGroup && !hidePreviousBalance && oldBalance !== 0 && (
                 <div className={`inv-total-row ${oldBalance < 0 ? 'inv-total-credit' : ''}`}>
@@ -882,13 +952,6 @@ export function InvoiceScreen() {
                 </div>
               )}
 
-              <div className="inv-total-row">
-                <span className="inv-total-label">
-                  {isMonthly ? 'This Month' : 'This Period'} Total
-                </span>
-                <span className="inv-total-value numeric">{formatCurrency(periodTotal)}</span>
-              </div>
-
               {paymentsReceived > 0 && (
                 <div className="inv-total-row inv-total-credit">
                   <span className="inv-total-label">Payments Received</span>
@@ -898,7 +961,7 @@ export function InvoiceScreen() {
                 </div>
               )}
 
-              <div className="inv-total-row inv-total-grand">
+              <div className={`inv-total-row inv-total-grand${balanceDue <= 0 ? ' inv-total-grand-settled' : ''}`}>
                 <span className="inv-total-label">Balance Due</span>
                 <span className="inv-total-value numeric">{formatCurrency(balanceDue)}</span>
               </div>
@@ -941,6 +1004,13 @@ export function InvoiceScreen() {
           </div>
         )}
       </div>
+
+      <RecordPaymentModal
+        isOpen={isPayModalOpen}
+        onClose={() => setIsPayModalOpen(false)}
+        prefill={payPrefill}
+        lockCustomer
+      />
     </div>
   );
 }

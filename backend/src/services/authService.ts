@@ -8,6 +8,10 @@ export interface AuthClaims {
   sub: number | null;
   name: string;
   role: 'admin';
+  /** Free-text "who is at the counter" label typed at login. Never used as the audit identity. */
+  operator?: string | null;
+  /** Matches User.tokenVersion; bumping it ends every session issued before. */
+  tokenVersion?: number;
 }
 
 interface AuthTokenPayload extends JWTPayload {
@@ -15,6 +19,8 @@ interface AuthTokenPayload extends JWTPayload {
   uid: number | null;
   name: string;
   role: 'admin';
+  op?: string;
+  tv?: number;
 }
 
 const signingKey = new TextEncoder().encode(env.authSessionSecret);
@@ -33,6 +39,8 @@ export async function createAuthToken(
     uid: claims.sub,
     name: claims.name,
     role: claims.role,
+    ...(claims.operator ? { op: claims.operator } : {}),
+    ...(claims.tokenVersion ? { tv: claims.tokenVersion } : {}),
   };
 
   const token = await new SignJWT(payload)
@@ -64,10 +72,16 @@ export async function verifyAuthToken(token: string): Promise<AuthClaims | null>
 
     const userId = typeof uid === 'number' && Number.isInteger(uid) && uid > 0 ? uid : null;
 
+    const operator = typeof payload.op === 'string' && payload.op.trim() ? payload.op.trim() : null;
+    const tokenVersion =
+      typeof payload.tv === 'number' && Number.isInteger(payload.tv) && payload.tv > 0 ? payload.tv : 0;
+
     return {
       sub: userId,
       name: name.trim(),
       role: 'admin',
+      operator,
+      tokenVersion,
     };
   } catch {
     return null;

@@ -10,6 +10,8 @@ import {
   isAgentWorkJob,
 } from '@/lib/jobUtils';
 import { calculateRevenueMetrics, calculateWorkerCommissionSummary } from '@/lib/financeUtils';
+import { calculateTdsPosition } from '@/lib/tdsUtils';
+import { useTdsRemittancesQuery } from '@/hooks/useTdsRemittancesQuery';
 import { useToast } from '@/hooks/useToast';
 import './OwnerReportScreen.css';
 
@@ -73,6 +75,7 @@ export function OwnerReportScreen() {
   const { jobs, expenses, ensureRangeLoaded } = useDataStore();
   const { data: commissionWorkers = [] } = useCommissionWorkersQuery();
   const { data: commissionPayments = [] } = useCommissionPaymentsQuery();
+  const { data: tdsRemittances = [] } = useTdsRemittancesQuery();
   const reportRef = useRef<HTMLDivElement>(null);
   const toast = useToast();
 
@@ -116,14 +119,19 @@ export function OwnerReportScreen() {
       { from: periodStart, to: periodEnd }
     );
 
+    // `paid` is the cash that actually left the till this month, not the part of it that
+    // happens to match this month's work. Capping it at `due` understated payouts whenever
+    // a worker was settled in a later month than the job — the owner was shown ₹500 paid
+    // against ₹2,000 handed over. A worker paid this month for earlier work therefore has
+    // due 0 and paid > 0, so the row must survive the filter.
     return summary
       .map((row) => {
         const due = Math.max(0, row.totalDue || 0);
-        const paid = Math.min(due, Math.max(0, row.totalPaid || 0));
+        const paid = Math.max(0, row.totalPaid || 0);
         const unpaid = Math.max(0, due - paid);
         return { name: row.workerName || 'Others', paid, unpaid, due };
       })
-      .filter((row) => row.due > 0);
+      .filter((row) => row.due > 0 || row.paid > 0);
   }, [jobs, commissionPayments, commissionWorkers, periodStart, periodEnd]);
 
   const workerCommissionsPaid = useMemo(
@@ -169,12 +177,19 @@ export function OwnerReportScreen() {
     const map = new Map<string, number>();
     for (const e of monthExpenses) {
       const cat = e.category || 'Other';
-      map.set(cat, (map.get(cat) || 0) + e.amount);
+      map.set(cat, (map.get(cat) || 0) + (Number(e.amount) || 0));
     }
     return Array.from(map.entries())
       .sort((a, b) => b[1] - a[1])
       .map(([cat, amount]) => ({ cat, amount }));
   }, [monthExpenses]);
+
+  // Running position across all history: what is still owed to the government today,
+  // not what this month happened to withhold.
+  const tdsPosition = useMemo(
+    () => calculateTdsPosition(jobs, tdsRemittances),
+    [jobs, tdsRemittances]
+  );
 
   const totalWorkerCommissionPaid = workerCommissionsPaid.reduce((s, r) => s + r.amount, 0);
   const totalWorkerCommissionUnpaid = workerCommissionsUnpaid.reduce((s, r) => s + r.amount, 0);
@@ -470,7 +485,13 @@ export function OwnerReportScreen() {
       y += 6;
     }
 
-    // 4. Gross Profit
+    // 4. Deductions that bridge Revenue to Gross Profit, then Gross Profit
+    if (hasAgentWork) {
+      addMetricRow('ஏஜென்டுக்கு கொடுக்கவேண்டியது', 'Less: Payable to agents — billed to the customer, not ours', metrics.agentPayout);
+      if (metrics.agentTds > 0) {
+        addMetricRow('TDS பிடித்தம்', 'Less: TDS withheld on agent work — held for remittance', metrics.agentTds);
+      }
+    }
     addMetricRow('நம்ம வருமானம்', 'Gross Profit — Our earnings after paying worker commission', metrics.grossProfit);
 
     // 5. Expenses
@@ -760,7 +781,33 @@ export function OwnerReportScreen() {
             </>
           )}
 
-          {/* 4. Gross Profit */}
+          {/* 4. Deductions bridging Revenue to Gross Profit, then Gross Profit */}
+          {hasAgentWork && (
+            <>
+              <div className="or-metric-section">
+                <div className="or-metric-left">
+                  <p className="or-metric-tamil">ஏஜென்டுக்கு கொடுக்கவேண்டியது</p>
+                  <p className="or-metric-english">
+                    Less: Payable to agents — billed to the customer, never ours
+                  </p>
+                </div>
+                <p className="or-metric-value or-amt-red">−{formatCurrency(metrics.agentPayout)}</p>
+              </div>
+              {metrics.agentTds > 0 && (
+                <div className="or-metric-section">
+                  <div className="or-metric-left">
+                    <p className="or-metric-tamil">TDS பிடித்தம்</p>
+                    <p className="or-metric-english">
+                      Less: TDS withheld on agent work — held for remittance
+                    </p>
+                  </div>
+                  <p className="or-metric-value or-amt-red">−{formatCurrency(metrics.agentTds)}</p>
+                </div>
+              )}
+              <div className="or-divider" />
+            </>
+          )}
+
           <div className="or-metric-section or-metric-gross">
             <div className="or-metric-left">
               <p className="or-metric-tamil">நம்ம வருமானம்</p>
@@ -815,6 +862,17 @@ export function OwnerReportScreen() {
               {formatCurrency(metrics.netProfit)}
             </p>
           </div>
+
+          {/* Balance-sheet note, not a P&L line: cash held that belongs to the government. */}
+          {tdsPosition.held > 0 && (
+            <div className="or-liability-note">
+              <p className="or-liability-title">TDS held — not our money</p>
+              <p className="or-liability-body">
+                {formatCurrency(tdsPosition.held)} of TDS deducted from agent payouts is still in
+                the bank awaiting deposit. It is already excluded from the profit above.
+              </p>
+            </div>
+          )}
 
           <footer className="or-doc-footer">
             <p>Siva Lathe Works · Monthly Audit · {monthLabel}</p>

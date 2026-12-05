@@ -116,7 +116,13 @@ function checkImmediatePaymentOverdue(
   customers
     .filter((c) => c.isActive && (c.type === 'Cash' || c.type === 'Party-Credit'))
     .forEach((c) => {
-      const balance = calculateCustomerBalance(jobs, payments, c.id);
+      const balance = calculateCustomerBalance(
+        jobs,
+        payments,
+        c.id,
+        c.openingBalance || 0,
+        c.advanceBalance || 0
+      );
       if (balance <= 0.5) return;
 
       // Find the oldest job that is 2+ days old contributing to the balance
@@ -157,7 +163,13 @@ function checkInvoiceOverdue(
   customers
     .filter((c) => c.isActive && c.type === 'Invoice')
     .forEach((c) => {
-      const balance = calculateCustomerBalance(jobs, payments, c.id);
+      const balance = calculateCustomerBalance(
+        jobs,
+        payments,
+        c.id,
+        c.openingBalance || 0,
+        c.advanceBalance || 0
+      );
       if (balance <= 0.5) return;
 
       // Find oldest job that is 15+ days old

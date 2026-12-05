@@ -3,7 +3,6 @@ import cors from 'cors';
 import helmet from 'helmet';
 import morgan from 'morgan';
 import cookieParser from 'cookie-parser';
-import { Prisma } from '@prisma/client';
 import { env, isDevelopment } from './config/env';
 import { apiRouter } from './routes';
 import { notFoundHandler } from './middleware/notFound';
@@ -14,10 +13,6 @@ export function createApp() {
   if (!isDevelopment) {
     app.set('trust proxy', 1);
   }
-
-  app.set('json replacer', (_key: string, value: unknown) =>
-    Prisma.Decimal.isDecimal(value) ? value.toNumber() : value
-  );
 
   app.use(
     cors({

@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { useSearchParams } from 'react-router-dom';
 import { useDataStore } from '@/stores/dataStore';
+import { useResolvedJobs } from '@/hooks/useResolvedJobs';
 import { useCustomersQuery } from '@/hooks/useCustomersQuery';
 import { useCommissionWorkersQuery } from '@/hooks/useCommissionWorkersQuery';
 import { useCommissionPaymentsQuery } from '@/hooks/useCommissionPaymentsQuery';
@@ -27,6 +28,7 @@ import {
 } from '@/lib/financeUtils';
 import { rankCustomers } from '@/lib/customerRankingUtils';
 import { isRmpCustomer, isWwCustomer } from '@/constants/customers';
+import { RMP_HANDLERS } from '@/constants/domain';
 import { exportFinanceSummaryToExcel } from '@/lib/exportUtils';
 import type { BandKey } from '@/components/charts/AgeingHeatmap';
 import { AgeingDrillDownModal } from './finance/AgeingDrillDownModal';
@@ -68,9 +70,16 @@ export function FinanceReports() {
     getCustomer,
     ensureRangeLoaded,
   } = useDataStore();
+  // Only the ageing drill-down needs this; the report aggregates take raw jobs
+  // plus payments and reconcile the two sources themselves.
+  const resolvedJobs = useResolvedJobs();
   const { data: customers = [] } = useCustomersQuery();
   const { data: commissionWorkers = [] } = useCommissionWorkersQuery();
-  const { data: commissionPayments = [] } = useCommissionPaymentsQuery();
+  const { data: allCommissionPayments = [] } = useCommissionPaymentsQuery();
+  const commissionPayments = useMemo(
+    () => allCommissionPayments.filter((p) => p.paymentType !== 'agent'),
+    [allCommissionPayments],
+  );
   const [searchParams] = useSearchParams();
   const [activeTab, setActiveTab] = useState<ReportTab>(() => {
     return mapQueryTab(searchParams.get('tab')) ?? 'revenue';
@@ -259,8 +268,8 @@ export function FinanceReports() {
 
   // ── Commission ────────────────────────────────────────────────────────────
   const commissionMetrics = useMemo(
-    () => calculateCommissionMetrics(jobs, commissionPayments, dateRange),
-    [jobs, commissionPayments, dateRange]
+    () => calculateCommissionMetrics(jobs, commissionPayments, dateRange, commissionWorkers),
+    [jobs, commissionPayments, dateRange, commissionWorkers]
   );
   const filteredCommissionPayments = useMemo(
     () =>
@@ -321,7 +330,7 @@ export function FinanceReports() {
       }
 
       if (isRmp && !job.externalDc) {
-        if (agentName.includes('bhai') || agentName.includes('raja')) {
+        if (RMP_HANDLERS.some((handler) => agentName.includes(normalizeToken(handler)))) {
           breakdown.rmpInternalBhaiRaja += commission;
           return;
         }
@@ -795,6 +804,7 @@ export function FinanceReports() {
           workerSort={workerSort}
           setWorkerSort={setWorkerSort}
           commissionPayments={filteredCommissionPayments}
+          allJobs={jobs}
         />
       )}
 
@@ -854,7 +864,7 @@ export function FinanceReports() {
           customerId={ageingDrillDown.customerId}
           customerName={ageingDrillDown.customerName}
           band={ageingDrillDown.band}
-          jobs={jobs}
+          jobs={resolvedJobs}
           onClose={() => setAgeingDrillDown(null)}
         />
       )}

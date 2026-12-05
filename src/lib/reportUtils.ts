@@ -5,7 +5,9 @@
 
 import type { Job, Payment, Customer, JobGroup, PeriodRange } from '@/types';
 import { getReportRange as getDateReportRange, isDateInRange, formatDate as formatDateUtil } from './dateUtils';
-import { getJobFinalBillValue, groupJobsByCard, getJobPaidAmount } from './jobUtils';
+import { getJobFinalBillValue, groupJobsByCard } from './jobUtils';
+import { buildCollectionRecords } from './customerBalanceUtils';
+import { buildJobPaidResidualEvents, getCardIdFromPaymentNotes } from './paymentAttribution';
 
 // Re-export for convenience
 export function getReportRange(period: string): PeriodRange {
@@ -38,6 +40,10 @@ export interface PaymentEvent {
   notes?: string;
   source: PaymentEventSource;
   jobCardId?: string;
+  /** Accounting scope of a voucher. Absent on job-paid entries, which are dated by the card. */
+  paymentForMonth?: Payment['paymentForMonth'];
+  paymentForDate?: Payment['paymentForDate'];
+  paymentForFromDate?: Payment['paymentForFromDate'];
 }
 
 /**
@@ -62,18 +68,14 @@ export function getPaymentsInRange(
   return payments.filter((payment) => isDateInRange(payment.date, startDate, endDate));
 }
 
-function getCardIdFromNotes(notes?: string) {
-  return notes?.match(/From JobCard\s+([A-Za-z0-9-]+)/i)?.[1];
-}
-
 /**
  * Get payment events in range (vouchers + job-paid fallbacks).
  *
  * Notes:
  * - Payment vouchers are always included by `payment.date`.
  * - Job-paid entries are grouped by JobCard and included by `job.date`.
- * - Simple de-dupe: if a voucher on the same customer+date explicitly references
- *   the JobCard in its notes OR matches the exact amount, we skip the fallback.
+ * - Linked settlement vouchers subtract from matching JobCard paid entries, so
+ *   voucher payments and legacy job-paid amounts do not double-count.
  */
 export function getPaymentEventsInRange(
   jobs: Job[],
@@ -85,7 +87,7 @@ export function getPaymentEventsInRange(
   const jobsInRange = getJobsInRange(jobs, startDate, endDate);
 
   const voucherEvents: PaymentEvent[] = paymentsInRange.map((p) => {
-    const linkedCardId = getCardIdFromNotes(p.notes);
+    const linkedCardId = getCardIdFromPaymentNotes(p.notes);
     return {
       id: `payment:${p.id}`,
       customerId: p.customerId,
@@ -96,32 +98,25 @@ export function getPaymentEventsInRange(
       notes: p.notes,
       source: 'Payment Voucher',
       jobCardId: linkedCardId || undefined,
+      paymentForMonth: p.paymentForMonth,
+      paymentForDate: p.paymentForDate,
+      paymentForFromDate: p.paymentForFromDate,
     };
   });
 
-  // Customers who have ANY voucher recorded (all-time) use the voucher system as
-  // authoritative. Their job.paidAmount fields are redundant entry — including both
-  // would double-count the same money. Only fall back to job-paid entries for
-  // customers who have never had a payment voucher recorded.
-  const customersWithVouchers = new Set(payments.map((p) => p.customerId));
-
-  const paidGroups = groupJobsByCard(jobsInRange.filter((j) => getJobPaidAmount(j) > 0));
-  const jobPaidEvents: PaymentEvent[] = paidGroups
-    .filter((group) => !customersWithVouchers.has(group.primary.customerId))
-    .map((group) => {
-      const cardId = group.primary.jobCardId || `LEGACY-${group.primary.id}`;
-      const amount = group.jobs.reduce((s, j) => s + getJobPaidAmount(j), 0);
-      return {
-        id: `job:${cardId}`,
-        customerId: group.primary.customerId,
-        amount,
-        date: group.primary.date,
-        paymentMode: (group.primary.paymentMode as Payment['paymentMode']) || 'Cash',
-        notes: `From JobCard ${cardId}`,
-        source: 'Job Paid Entry',
-        jobCardId: cardId,
-      };
-    });
+  // Vouchers and card-level settlements are separate collections, so both are listed.
+  const jobPaidEvents: PaymentEvent[] = buildJobPaidResidualEvents(jobsInRange).map(
+    (event) => ({
+      id: `job:${event.jobCardId}`,
+      customerId: event.customerId,
+      amount: event.amount,
+      date: event.date,
+      paymentMode: event.paymentMode,
+      notes: event.notes,
+      source: 'Job Paid Entry',
+      jobCardId: event.jobCardId,
+    })
+  );
 
   return [...voucherEvents, ...jobPaidEvents].filter((e) => (e.amount || 0) > 0);
 }
@@ -146,6 +141,16 @@ export interface MonthBalance {
   jobs: Job[];
 }
 
+/**
+ * Per-month bill and settlement for one customer. Drives follow-up reminders and the
+ * overdue notifications, so a month credited with money it never received sends the shop
+ * chasing a settled month while a genuinely unpaid one goes quiet.
+ *
+ * Money is filed under the month of the **work it settles**, not the month named on the
+ * voucher. Reading the scope fields directly put a whole voucher into a single month — and
+ * because `paymentForDate` was checked before `paymentForFromDate`, a voucher scoped across
+ * a date range landed entirely on its end month.
+ */
 export function calculateMonthlyBalances(
   customerId: number,
   jobs: Job[],
@@ -156,9 +161,7 @@ export function calculateMonthlyBalances(
 
   const monthMap: Record<string, MonthBalance> = {};
 
-  // Group jobs by month
-  customerJobs.forEach((job) => {
-    const monthKey = job.date.substring(0, 7); // YYYY-MM
+  const ensureMonth = (monthKey: string): MonthBalance => {
     if (!monthMap[monthKey]) {
       monthMap[monthKey] = {
         monthKey,
@@ -170,45 +173,24 @@ export function calculateMonthlyBalances(
         jobs: [],
       };
     }
+    return monthMap[monthKey];
+  };
+
+  customerJobs.forEach((job) => {
     // `totalNet` is a legacy field name; value represents customer bill due for the month.
-    monthMap[monthKey].totalNet += getJobFinalBillValue(job);
-    monthMap[monthKey].paidFromJobs += getJobPaidAmount(job);
-    monthMap[monthKey].jobs.push(job);
+    const month = ensureMonth(job.date.substring(0, 7));
+    month.totalNet += getJobFinalBillValue(job);
+    month.jobs.push(job);
   });
 
-  // Add payments to their respective months
-  customerPayments.forEach((payment) => {
-    let targetMonth = '';
-    if (payment.paymentForMonth) {
-      targetMonth = payment.paymentForMonth;
-    } else if (payment.paymentForDate) {
-      targetMonth = payment.paymentForDate.substring(0, 7);
-    } else if (payment.paymentForFromDate) {
-      targetMonth = payment.paymentForFromDate.substring(0, 7);
-    } else if (payment.date) {
-      targetMonth = payment.date.substring(0, 7);
-    }
-
-    if (targetMonth) {
-      if (!monthMap[targetMonth]) {
-        monthMap[targetMonth] = {
-          monthKey: targetMonth,
-          monthLabel: formatDateUtil(targetMonth + '-01').substring(0, 7),
-          totalNet: 0,
-          paidFromJobs: 0,
-          paidFromPayments: 0,
-          balance: 0,
-          jobs: [],
-        };
-      }
-      monthMap[targetMonth].paidFromPayments += payment.amount;
-    }
+  buildCollectionRecords(customerJobs, customerPayments).forEach((record) => {
+    const month = ensureMonth(record.creditDate.substring(0, 7));
+    if (record.source === 'Job Paid Entry') month.paidFromJobs += record.amount;
+    else month.paidFromPayments += record.amount;
   });
 
-  // Calculate balance for each month
   Object.values(monthMap).forEach((month) => {
-    const effectivePaid = Math.max(month.paidFromJobs, month.paidFromPayments);
-    month.balance = Math.max(0, month.totalNet - effectivePaid);
+    month.balance = Math.max(0, month.totalNet - month.paidFromJobs - month.paidFromPayments);
   });
 
   // Sort descending by month

@@ -56,7 +56,6 @@ export interface Job {
   quantity: number;
   amount: number;
   commissionAmount: number;
-  netAmount?: number;
   date: string;
   paymentStatus?: PaymentStatus;
   paymentMode?: string;
@@ -104,9 +103,11 @@ export interface Payment {
   paymentMode: PaymentMode;
   breakdown?: PaymentBreakdown;
   referenceNumber?: string;
-  paymentForMonth?: string;
-  paymentForDate?: string;
-  paymentForFromDate?: string;
+  // Nullable so an update can *clear* a wrong scope: `undefined` is dropped by
+  // JSON.stringify and the backend then leaves the stored value untouched.
+  paymentForMonth?: string | null;
+  paymentForDate?: string | null;
+  paymentForFromDate?: string | null;
   notes?: string;
   createdAt?: string;
 }
@@ -197,6 +198,27 @@ export interface CommissionWorker {
   createdAt?: string;
 }
 
+/**
+ * A deposit of TDS previously withheld from agent payouts.
+ *
+ * Job rows record the deduction; these record the payment that discharges it. Both are
+ * needed — with only the deduction side the liability grows forever and never clears.
+ */
+export interface TdsRemittance {
+  id: number;
+  amount: number;
+  /** Date the deposit was actually made. */
+  date: string;
+  /** Deduction period this deposit covers. */
+  periodFrom: string;
+  periodTo: string;
+  challanNumber?: string | null;
+  bsrCode?: string | null;
+  challanSerialNo?: string | null;
+  notes?: string | null;
+  createdAt?: string;
+}
+
 export interface CommissionPayment {
   id: number;
   workerId: number;
@@ -251,9 +273,55 @@ export interface MonthLockRecord {
   updatedAt: string;
 }
 
+export type DeducteeType = 'individual' | 'huf' | 'company' | 'firm' | 'other';
+
+/** Tax identity of an external agent, matched to job cards by the agent's name. */
+export interface AgentProfile {
+  id: number;
+  name: string;
+  pan: string | null;
+  deducteeType: DeducteeType;
+  tdsSection: string | null;
+  notes: string | null;
+}
+
+export type TdsRegisterWarning = 'NO_PROFILE' | 'NO_PAN' | 'NO_SECTION' | 'BELOW_NO_PAN_RATE';
+
+export interface TdsRegisterRow {
+  jobId: number;
+  date: string;
+  agentName: string;
+  pan: string | null;
+  deducteeType: DeducteeType | null;
+  tdsSection: string | null;
+  /** Amount credited to the agent before tax: the job amount less SLW's commission. */
+  amountCredited: number;
+  tdsDeducted: number;
+  ratePercent: number;
+  warnings: TdsRegisterWarning[];
+}
+
+export interface TdsRegister {
+  from: string;
+  to: string;
+  rows: TdsRegisterRow[];
+  remittances: TdsRemittance[];
+  summary: {
+    rowCount: number;
+    totalCredited: number;
+    totalTds: number;
+    totalDeposited: number;
+    undeposited: number;
+    rowsMissingPan: number;
+    rowsMissingSection: number;
+  };
+}
+
 export interface MonthLockOverrideStatus {
   active: boolean;
   until: string | null;
+  /** Months the override lifts; null means every locked month. */
+  monthKeys: string[] | null;
   reason: string | null;
   setByName: string | null;
   remainingMinutes: number;
@@ -275,4 +343,39 @@ export interface BackupListItem {
 export interface BackupScheduleSettings {
   enabled: boolean;
   scheduleTime: string;
+}
+
+export type RmpBillScanField =
+  | 'dcNo'
+  | 'date'
+  | 'vehicleNo'
+  | 'vehicleModel'
+  | 'roNo'
+  | 'lines'
+  | 'handler';
+
+export interface RmpBillScanResult {
+  source: 'claude' | 'offline';
+  notice: string | null;
+  dcNo: string | null;
+  date: string | null;
+  vehicleNo: string | null;
+  vehicleModel: string | null;
+  roNo: string | null;
+  lines: Array<{ text: string; workTypeName: string | null; quantity: number }>;
+  handler: 'Bhai' | 'Raja' | 'Boopathy' | null;
+  handlerReason: string;
+  uncertainFields: RmpBillScanField[];
+}
+
+export interface PhotoUpload {
+  mediaType: 'image/jpeg' | 'image/png';
+  dataBase64: string;
+}
+
+export interface JobCardPhoto {
+  jobCardId: string;
+  mimeType: string;
+  dataBase64: string;
+  createdAt: string;
 }

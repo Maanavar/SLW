@@ -84,6 +84,8 @@ export function Sidebar() {
           ),
         },
         { path: '/invoice', label: 'Invoice', tamil: 'இன்வாய்ஸ்', icon: <Icon name="invoice" width={15} height={15} /> },
+        { path: '/statement', label: 'Statement', icon: <Icon name="invoice" width={15} height={15} /> },
+        { path: '/bank-reconciliation', label: 'Bank Check', icon: <Icon name="payments" width={15} height={15} /> },
         {
           path: '/owner-report',
           label: 'Monthly Report',

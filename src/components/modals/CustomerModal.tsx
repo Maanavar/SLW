@@ -170,8 +170,9 @@ export function CustomerModal() {
         resetWorkerForm();
       }
       toast.success('Success', 'Worker deleted successfully');
-    } catch {
-      toast.error('Error', 'Failed to delete worker');
+    } catch (error) {
+      // The server refuses to delete a worker who has jobs or payouts, and says why.
+      toast.error('Error', error instanceof Error && error.message ? error.message : 'Failed to delete worker');
     }
   };
 
@@ -363,10 +364,12 @@ export function CustomerModal() {
             value={openingBalance}
             onChange={(e) => setOpeningBalance(e.target.value)}
             placeholder="0"
-            min="0"
             step="0.01"
           />
-          <p className="form-hint">Old dues carried forward from before Apr 2026. Leave 0 if none.</p>
+          <p className="form-hint">
+            Old dues carried forward from before Apr 2026. Leave 0 if none. Enter a negative amount
+            if the customer was already in credit.
+          </p>
         </div>
 
         <div className="form-group">

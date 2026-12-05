@@ -1,5 +1,6 @@
 import request from 'supertest';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { bodyOf } from './testHelpers';
 
 const TEST_DATE = '2026-05-05';
 
@@ -47,8 +48,8 @@ describe('payments CRUD', () => {
       .set('Cookie', sessionCookie)
       .send({ name: '__vitest_payments_customer__', shortCode: 'VITPC', type: 'Monthly' });
     expect(customerRes.status).toBe(201);
-    testCustomerId = customerRes.body.id as number;
-  }, 20000);
+    testCustomerId = bodyOf(customerRes).id as number;
+  }, 30_000);
 
   afterAll(async () => {
     if (testPaymentId) {
@@ -97,11 +98,11 @@ describe('payments CRUD', () => {
         notes: 'vitest test payment',
       });
     expect(res.status).toBe(201);
-    expect(res.body.customerId).toBe(testCustomerId);
-    expect(Number(res.body.amount)).toBe(1500);
-    expect(res.body.paymentMode).toBe('Cash');
-    expect(typeof res.body.id).toBe('number');
-    testPaymentId = res.body.id as number;
+    expect(bodyOf(res).customerId).toBe(testCustomerId);
+    expect(Number(bodyOf(res).amount)).toBe(1500);
+    expect(bodyOf(res).paymentMode).toBe('Cash');
+    expect(typeof bodyOf(res).id).toBe('number');
+    testPaymentId = bodyOf(res).id as number;
   });
 
   it('lists payments filtered by customer (GET /api/payments?customerId → 200)', async () => {
@@ -119,8 +120,8 @@ describe('payments CRUD', () => {
       .get(`/api/payments/page?customerId=${testCustomerId}&limit=10&offset=0`)
       .set('Cookie', sessionCookie);
     expect(res.status).toBe(200);
-    expect(typeof res.body.total).toBe('number');
-    expect(Array.isArray(res.body.items)).toBe(true);
+    expect(typeof bodyOf(res).total).toBe('number');
+    expect(Array.isArray(bodyOf(res).items)).toBe(true);
   });
 
   it('reads back the single payment (GET /api/payments/:id → 200)', async () => {
@@ -128,9 +129,9 @@ describe('payments CRUD', () => {
       .get(`/api/payments/${testPaymentId}`)
       .set('Cookie', sessionCookie);
     expect(res.status).toBe(200);
-    expect(res.body.id).toBe(testPaymentId);
-    expect(res.body.paymentMode).toBe('Cash');
-    expect(Number(res.body.amount)).toBe(1500);
+    expect(bodyOf(res).id).toBe(testPaymentId);
+    expect(bodyOf(res).paymentMode).toBe('Cash');
+    expect(Number(bodyOf(res).amount)).toBe(1500);
   });
 
   it('updates the payment amount (PUT /api/payments/:id → 200)', async () => {
@@ -139,8 +140,8 @@ describe('payments CRUD', () => {
       .set('Cookie', sessionCookie)
       .send({ amount: 2000 });
     expect(res.status).toBe(200);
-    expect(Number(res.body.amount)).toBe(2000);
-    expect(res.body.id).toBe(testPaymentId);
+    expect(Number(bodyOf(res).amount)).toBe(2000);
+    expect(bodyOf(res).id).toBe(testPaymentId);
   });
 
   it('returns 404 for a non-existent payment id', async () => {

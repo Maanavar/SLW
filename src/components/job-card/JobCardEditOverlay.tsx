@@ -1,5 +1,6 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { useDataStore } from '@/stores/dataStore';
+import { useCardCollection } from '@/hooks/useCardCollection';
 import { useToast } from '@/hooks/useToast';
 import { Modal } from '@/components/ui/Modal';
 import { formatCurrency } from '@/lib/currencyUtils';
@@ -10,6 +11,7 @@ import {
   isWwCustomer as isWwCustomerLabel,
 } from '@/constants/customers';
 import type { Customer, Job } from '@/types';
+import { RMP_HANDLERS, type RmpHandler, workerMatchesRmpHandler } from '@/constants/domain';
 import { JobLine, type JobLineState } from '@/screens/jobs/JobLine';
 import './JobCardEditOverlay.css';
 
@@ -23,10 +25,20 @@ interface JobCardEditOverlayProps {
 const normalizeOverlayPaymentStatus = (status?: Job['paymentStatus']): 'Paid' | 'Pending' =>
   status === 'Paid' || status === 'Partially Paid' ? 'Paid' : 'Pending';
 
-export function JobCardEditOverlay({ isOpen, jobs, onClose, onSave }: JobCardEditOverlayProps) {
+export function JobCardEditOverlay({ isOpen, jobs: jobsProp, onClose, onSave }: JobCardEditOverlayProps) {
   const { getCustomer, updateJob, addJobsBulk, deleteJob, getCommissionWorkersForCustomer } = useDataStore();
+  const storedJobs = useDataStore((state) => state.jobs);
+  const { getCardExcess, planCardCollection, syncCardExcess } = useCardCollection();
   const toast = useToast();
   const today = getLocalDateString(new Date());
+
+  // Callers may hand us jobs whose paidAmount has been resolved against the payment
+  // ledger. This form writes paidAmount straight back, so it always edits the stored
+  // rows — saving a voucher-derived amount would double-record that money.
+  const jobs = useMemo(
+    () => jobsProp?.map((job) => storedJobs.find((stored) => stored.id === job.id) ?? job) ?? null,
+    [jobsProp, storedJobs]
+  );
 
   const primary = jobs && jobs.length > 0 ? jobs[0] : null;
   const customer = primary ? getCustomer(primary.customerId) : null;
@@ -52,11 +64,12 @@ export function JobCardEditOverlay({ isOpen, jobs, onClose, onSave }: JobCardEdi
   );
   const [notes, setNotes] = useState(primary?.notes || '');
   const [isSaving, setIsSaving] = useState(false);
+  const isInitializedRef = useRef(false);
   const [cardCommissionWorker, setCardCommissionWorker] = useState<typeof commissionWorkersForCustomer[0] | null>(null);
   const [cardTotalCommission, setCardTotalCommission] = useState('0');
 
-  const [rmpHandler, setRmpHandler] = useState<'Bhai' | 'Raja' | null>(
-    (primary?.rmpHandler as 'Bhai' | 'Raja' | null) || null
+  const [rmpHandler, setRmpHandler] = useState<RmpHandler | null>(
+    (primary?.rmpHandler as RmpHandler | null) || null
   );
   const [jobFlowType, setJobFlowType] = useState<'slw_work' | 'agent_work'>(primary?.jobFlowType || 'slw_work');
   const [externalDc, setExternalDc] = useState(Boolean(primary?.externalDc));
@@ -130,7 +143,7 @@ export function JobCardEditOverlay({ isOpen, jobs, onClose, onSave }: JobCardEdi
   useEffect(() => {
     if (!showRmpHandlerField || !rmpHandler || !useWorkerCommission) return;
     const matched = sortedCommissionWorkers.find(
-      (w) => w.name.trim().toLowerCase() === rmpHandler.toLowerCase()
+      (w) => workerMatchesRmpHandler(w.name, rmpHandler)
     );
     if (matched) setCardCommissionWorker(matched);
   }, [rmpHandler, showRmpHandlerField, sortedCommissionWorkers, useWorkerCommission]);
@@ -146,61 +159,68 @@ export function JobCardEditOverlay({ isOpen, jobs, onClose, onSave }: JobCardEdi
     }
   }, [showAgentFlowFields]);
 
-  // Initialize when modal opens
+  // Initialize when modal opens — only once per open to avoid resetting form if store updates mid-edit
   useEffect(() => {
-    if (jobs && isOpen && jobs.length > 0) {
-      const firstJob = jobs[0];
-      const workersForCard = getCommissionWorkersForCustomer(firstJob.customerId);
-      setSelectedCustomer(getCustomer(firstJob.customerId) || null);
-      setJobDate(firstJob.date);
-      setWorkMode((firstJob.workMode as 'Workshop' | 'Spot') || 'Workshop');
-      setNotes(firstJob.notes || '');
-      setPaymentStatus(normalizeOverlayPaymentStatus(firstJob.paymentStatus));
-      setPaidAmount(String(jobs.reduce((s, j) => s + getJobPaidAmount(j), 0)));
-      setPaymentMode(firstJob.paymentMode || '');
-      setBillNo(firstJob.billNo || '');
-
-      if (firstJob.dcNo || firstJob.dcApproval || firstJob.vehicleNo || firstJob.dcDate) {
-        setDcNo(firstJob.dcNo || '');
-        setVehicleNo(firstJob.vehicleNo || '');
-        setDcDate(firstJob.dcDate || '');
-        setDcApproval(firstJob.dcApproval || false);
-      }
-
-      setRmpHandler((firstJob.rmpHandler as 'Bhai' | 'Raja' | null) || null);
-      setJobFlowType(firstJob.jobFlowType || 'slw_work');
-      setExternalDc(Boolean(firstJob.externalDc));
-      setAgentName(firstJob.agentName || '');
-      setAgentCommissionAmount(String(firstJob.agentCommissionAmount || 0));
-      setAgentTdsAmount(String(firstJob.agentTdsAmount || 0));
-      setAgentSettlementPaidAmount(String(firstJob.agentSettlementPaidAmount || 0));
-
-      const lines: JobLineState[] = jobs.map((job) => {
-        return {
-          id: job.id.toString(),
-          workType: {
-            id: 0,
-            name: job.workTypeName,
-            shortCode: job.workName || '',
-            category: '',
-            defaultUnit: '',
-            defaultRate: 0,
-          },
-          quantity: job.quantity,
-          amount: String(job.amount),
-          commission: '0',
-          commissionWorker: null,
-        };
-      });
-      setJobLines(lines);
-
-      // Set card-level commission from first job
-      if (firstJob.commissionWorkerId) {
-        const commissionWorker = workersForCard.find((w) => w.id === firstJob.commissionWorkerId);
-        setCardCommissionWorker(commissionWorker || null);
-      }
-      setCardTotalCommission(String(firstJob.commissionAmount || 0));
+    if (!isOpen) {
+      isInitializedRef.current = false;
+      return;
     }
+    if (isInitializedRef.current) return;
+    if (!jobs || jobs.length === 0) return;
+
+    isInitializedRef.current = true;
+    const firstJob = jobs[0];
+    const workersForCard = getCommissionWorkersForCustomer(firstJob.customerId);
+    setSelectedCustomer(getCustomer(firstJob.customerId) || null);
+    setJobDate(firstJob.date);
+    setWorkMode((firstJob.workMode as 'Workshop' | 'Spot') || 'Workshop');
+    setNotes(firstJob.notes || '');
+    setPaymentStatus(normalizeOverlayPaymentStatus(firstJob.paymentStatus));
+    setPaidAmount(
+      String(
+        jobs.reduce((s, j) => s + getJobPaidAmount(j), 0) +
+          getCardExcess(firstJob.customerId, firstJob.jobCardId || '')
+      )
+    );
+    setPaymentMode(firstJob.paymentMode || '');
+    setBillNo(firstJob.billNo || '');
+    setDcNo(firstJob.dcNo || '');
+    setVehicleNo(firstJob.vehicleNo || '');
+    setDcDate(firstJob.dcDate || '');
+    setDcApproval(firstJob.dcApproval || false);
+    setRmpHandler((firstJob.rmpHandler as RmpHandler | null) || null);
+    setJobFlowType(firstJob.jobFlowType || 'slw_work');
+    setExternalDc(Boolean(firstJob.externalDc));
+    setAgentName(firstJob.agentName || '');
+    setAgentCommissionAmount(String(firstJob.agentCommissionAmount || 0));
+    setAgentTdsAmount(String(firstJob.agentTdsAmount || 0));
+    setAgentSettlementPaidAmount(String(firstJob.agentSettlementPaidAmount || 0));
+
+    const lines: JobLineState[] = jobs.map((job) => {
+      return {
+        id: job.id.toString(),
+        workType: {
+          id: 0,
+          name: job.workTypeName,
+          shortCode: job.workName || '',
+          category: '',
+          defaultUnit: '',
+          defaultRate: 0,
+        },
+        quantity: job.quantity,
+        amount: String(job.amount),
+        commission: '0',
+        commissionWorker: null,
+      };
+    });
+    setJobLines(lines);
+
+    // Set card-level commission from first job
+    if (firstJob.commissionWorkerId) {
+      const commissionWorker = workersForCard.find((w) => w.id === firstJob.commissionWorkerId);
+      setCardCommissionWorker(commissionWorker || null);
+    }
+    setCardTotalCommission(String(firstJob.commissionAmount || 0));
   }, [jobs, isOpen, getCustomer, getCommissionWorkersForCustomer]);
 
   const handleAddLine = () => {
@@ -250,6 +270,14 @@ export function JobCardEditOverlay({ isOpen, jobs, onClose, onSave }: JobCardEdi
     agentSettlementPaid,
     agentSettlementPending,
   };
+
+  const collectionPlan = planCardCollection({
+    customer: selectedCustomer,
+    cardId: primary?.jobCardId || '',
+    cardFinalBill: summary.finalValue,
+    collected: paymentStatus === 'Paid' ? Math.max(0, parseFloat(paidAmount) || 0) : 0,
+    cardJobIds: jobs?.map((job) => job.id),
+  });
 
   const handleSave = async () => {
     if (!jobs) return;
@@ -343,6 +371,7 @@ export function JobCardEditOverlay({ isOpen, jobs, onClose, onSave }: JobCardEdi
         const lineCommission = useWorkerCommission && index === 0 ? parseFloat(cardTotalCommission) || 0 : 0;
         return lineAmount + lineCommission;
       });
+      const cardFinalBill = lineFinalBills.reduce((sum, bill) => sum + bill, 0);
       let remaining = totalPaidAmount;
       const paidAllocations = lineFinalBills.map((due) => {
         const alloc = Math.min(Math.max(0, due), remaining);
@@ -365,11 +394,10 @@ export function JobCardEditOverlay({ isOpen, jobs, onClose, onSave }: JobCardEdi
           quantity: line.quantity,
           workTypeName: line.workType?.name ?? '',
           workName: line.workType?.shortCode,
-          netAmount: parseFloat(line.amount) || 0,
           paymentStatus,
           workMode,
           isSpotWork: workMode === 'Spot',
-          notes: notes.trim() ? notes.trim() : undefined,
+          notes: notes.trim(),
           jobCardId: baseCardId || undefined,
           jobCardLine: index + 1,
           billNo: showBillNoField ? billNo.trim() : undefined,
@@ -427,6 +455,28 @@ export function JobCardEditOverlay({ isOpen, jobs, onClose, onSave }: JobCardEdi
       if (sortedExistingJobs.length > jobLines.length) {
         const removedJobs = sortedExistingJobs.slice(jobLines.length);
         await Promise.all(removedJobs.map((job) => deleteJob(job.id)));
+      }
+
+      // Anything collected above this card's own bill clears the customer's older
+      // cards. The line allocations above cap out at each line's bill, so without this
+      // the surplus would simply be discarded.
+      if (baseCardId) {
+        const excess = await syncCardExcess({
+          customer: selectedCustomer,
+          cardId: baseCardId,
+          cardFinalBill,
+          collected: totalPaidAmount,
+          date: jobDate,
+          paymentMode,
+          cardJobIds: sortedExistingJobs.map((job) => job.id),
+        });
+
+        if (excess > 0) {
+          toast.info(
+            'Applied to earlier dues',
+            `${formatCurrency(excess)} over this card was settled against ${selectedCustomer?.name}'s older balance`
+          );
+        }
       }
 
       toast.success('Success', 'Job card updated successfully');
@@ -554,7 +604,7 @@ export function JobCardEditOverlay({ isOpen, jobs, onClose, onSave }: JobCardEdi
           <div className="edit-section">
             <label className="edit-field-label">RMP Handler</label>
             <div className="edit-mode-buttons edit-rmp-seg">
-              {(['Bhai', 'Raja'] as const).map((handler) => (
+              {RMP_HANDLERS.map((handler) => (
                 <button
                   key={handler}
                   type="button"
@@ -849,6 +899,17 @@ export function JobCardEditOverlay({ isOpen, jobs, onClose, onSave }: JobCardEdi
                         Net {formatCurrency(summary.netValue)}
                       </button>
                     )}
+                    {collectionPlan.earlierDues > 0 && (
+                      <button
+                        type="button"
+                        className="edit-paid-chip"
+                        onClick={() =>
+                          setPaidAmount(String(summary.finalValue + collectionPlan.earlierDues))
+                        }
+                      >
+                        + Earlier dues {formatCurrency(collectionPlan.earlierDues)}
+                      </button>
+                    )}
                   </span>
                 </label>
                 <input
@@ -861,6 +922,16 @@ export function JobCardEditOverlay({ isOpen, jobs, onClose, onSave }: JobCardEdi
                   className="edit-input"
                   aria-label="Paid Amount"
                 />
+                {collectionPlan.excess > 0 && (
+                  <p className="edit-paid-note">
+                    {formatCurrency(collectionPlan.paidOnCard)} settles this card
+                    {collectionPlan.appliedToEarlierDues > 0 &&
+                      `, ${formatCurrency(collectionPlan.appliedToEarlierDues)} clears earlier dues`}
+                    {collectionPlan.extraCredit > 0 &&
+                      `, ${formatCurrency(collectionPlan.extraCredit)} stays as credit`}
+                    .
+                  </p>
+                )}
               </div>
               <div className="edit-field-group">
                 <label className="edit-field-label">Mode</label>

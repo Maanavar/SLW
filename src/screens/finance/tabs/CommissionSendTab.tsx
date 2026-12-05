@@ -1,7 +1,9 @@
 import type { Dispatch, SetStateAction } from 'react';
 import { formatCurrency } from '@/lib/currencyUtils';
 import type { CommissionMetrics } from '@/lib/financeUtils';
-import type { CommissionPayment } from '@/types';
+import type { CommissionPayment, Job } from '@/types';
+import { TdsLiabilityPanel } from '../TdsLiabilityPanel';
+import { TdsRegisterPanel } from '../TdsRegisterPanel';
 import { nextSortState, sortMark, type SortOrder, type WorkerSortKey } from '../financeHelpers';
 
 interface WorkerRow {
@@ -25,6 +27,8 @@ interface CommissionSendTabProps {
   workerSort: { key: WorkerSortKey; order: SortOrder } | null;
   setWorkerSort: Dispatch<SetStateAction<{ key: WorkerSortKey; order: SortOrder } | null>>;
   commissionPayments: CommissionPayment[];
+  /** Full job history — the TDS liability is a running position, not a period figure. */
+  allJobs: Job[];
 }
 
 export function CommissionSendTab({
@@ -34,6 +38,7 @@ export function CommissionSendTab({
   workerSort,
   setWorkerSort,
   commissionPayments,
+  allJobs,
 }: CommissionSendTabProps) {
   return (
     <div className="fin-tab-content">
@@ -41,7 +46,11 @@ export function CommissionSendTab({
         <div className="fin-stat">
           <span className="fin-stat-label">Worker Commission Due</span>
           <span className="fin-stat-value">{formatCurrency(commissionMetrics.commissionDue)}</span>
-          <span className="fin-stat-sub">Owed to workers</span>
+          <span className="fin-stat-sub">
+            {commissionMetrics.commissionUnassigned > 0
+              ? `Owed to workers · ${formatCurrency(commissionMetrics.commissionUnassigned)} not tagged to anyone`
+              : 'Owed to workers'}
+          </span>
         </div>
         <div className="fin-stat fin-stat--green">
           <span className="fin-stat-label">Worker Commission Paid</span>
@@ -185,6 +194,9 @@ export function CommissionSendTab({
       ) : (
         <p className="fin-empty">No commission workers configured</p>
       )}
+
+      <TdsLiabilityPanel jobs={allJobs} />
+      <TdsRegisterPanel jobs={allJobs} />
 
       {commissionPayments.length > 0 && (
         <div className="fin-table-tile">

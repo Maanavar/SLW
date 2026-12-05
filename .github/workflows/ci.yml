@@ -11,6 +11,28 @@ jobs:
     name: Code Quality & Tests
     runs-on: ubuntu-latest
 
+    # The backend suites run against a real database. The name contains "test" on purpose:
+    # the backup round-trip suite only runs against a disposable database.
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: slw_ci
+          POSTGRES_PASSWORD: slw_ci_password
+          POSTGRES_DB: slw_ci_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U slw_ci -d slw_ci_test"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+
+    env:
+      DATABASE_URL: postgresql://slw_ci:slw_ci_password@localhost:5432/slw_ci_test?schema=public
+      ADMIN_API_KEY: ci-admin-password
+      AUTH_SESSION_SECRET: ci-session-secret-ci-session-secret-0123
+
     steps:
       - uses: actions/checkout@v4
 
@@ -35,6 +57,12 @@ jobs:
         run: |
           npm run type-check
           npm run type-check:backend
+
+      - name: Prepare test database
+        run: |
+          npm --prefix backend run prisma:generate
+          npm --prefix backend run prisma:deploy
+          npm --prefix backend run db:seed
 
       - name: Run tests
         run: |

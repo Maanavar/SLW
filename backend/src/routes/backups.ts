@@ -13,6 +13,8 @@ import { createActivityLog, getActorFromRequest } from '../services/activityLogS
 
 const restoreSchema = z.object({
   fileName: z.string().trim().min(1),
+  // Restoring replaces every table, so the log must say why.
+  reason: z.string().trim().min(5, 'Give a reason of at least 5 characters.').max(300),
 });
 
 function assertAdmin(req: Parameters<typeof getAuthUser>[0]) {
@@ -74,19 +76,23 @@ router.post(
     const actor = getActorFromRequest(req);
     const payload = restoreSchema.parse(req.body);
 
-    await restoreBackup(payload.fileName);
+    const { safetyBackup } = await restoreBackup(payload.fileName, {
+      triggeredBy: actor.actorName,
+    });
 
     await createActivityLog({
       actor,
       entityType: 'BACKUP',
       action: 'RESTORE',
       entityId: payload.fileName,
-      message: `Backup restored: ${payload.fileName}`,
+      message: `Backup restored: ${payload.fileName} (previous state saved as ${safetyBackup.fileName}). Reason: ${payload.reason}`,
+      metadata: { safetyBackup: safetyBackup.fileName, reason: payload.reason },
     });
 
     res.json({
       ok: true,
       restoredFile: payload.fileName,
+      safetyBackupFile: safetyBackup.fileName,
     });
   })
 );

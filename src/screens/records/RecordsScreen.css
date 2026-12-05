@@ -56,7 +56,9 @@
 .records-toolbar {
   display: flex;
   align-items: center;
+  flex-wrap: wrap;
   gap: 6px;
+  row-gap: 6px;
   margin-bottom: 12px;
   /* Note: no overflow:hidden/auto here — SearchableSelect dropdown is position:fixed-like (z-index 9999) so it won't clip */
   padding-bottom: 2px;
@@ -312,6 +314,13 @@
 }
 
 .records-pf-btn:not(.active):hover { color: var(--text); }
+
+/* Work-name chips carry real job names — keep one long name from stretching the row. */
+.records-pf-btn--name {
+  max-width: 150px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
 
 .records-count {
   font-size: 12px;
@@ -733,6 +742,40 @@
 }
 
 /* ── Main table ──────────────────────────────────────────────── */
+.records-window-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+  margin-bottom: 8px;
+  padding: 7px 12px;
+  background: var(--bg-sunk);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+}
+
+.records-window-msg {
+  font-size: 12px;
+  color: var(--text-muted);
+}
+
+.records-window-btn {
+  padding: 4px 10px;
+  background: var(--bg-elev);
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  color: var(--text);
+  font-size: 12px;
+  font-weight: 500;
+  cursor: pointer;
+}
+
+.records-window-btn:hover {
+  border-color: var(--accent);
+  color: var(--accent);
+}
+
 .records-table-wrap {
   background: var(--bg-elev);
   border: 1px solid var(--border);

@@ -44,6 +44,8 @@ export const LOG_ENTITIES = [
   'BACKUP',
   'COMMISSION_WORKER',
   'COMMISSION_PAYMENT',
+  'TDS_REMITTANCE',
+  'AGENT_PROFILE',
   'SYSTEM',
 ] as const;
 

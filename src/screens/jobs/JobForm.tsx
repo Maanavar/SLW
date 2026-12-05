@@ -1,17 +1,38 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import type { FormEvent } from 'react';
 import { useDataStore } from '@/stores/dataStore';
+import { useResolvedJobs } from '@/hooks/useResolvedJobs';
+import { useCardCollection } from '@/hooks/useCardCollection';
 import { useCustomersQuery } from '@/hooks/useCustomersQuery';
 import { useWorkTypesQuery } from '@/hooks/useWorkTypesQuery';
+import { useNextRmpBillNoQuery } from '@/hooks/useNextRmpBillNoQuery';
+import {
+  useSaveJobCardPhotoMutation,
+  useScanRmpBillMutation,
+  useScanStatusQuery,
+} from '@/hooks/useJobCardPhotoQuery';
+import { DcPhotoViewer } from '@/components/job-card/DcPhotoViewer';
+import { preparePhotoForUpload, type PreparedPhoto } from '@/lib/imageUtils';
 import { useToast } from '@/hooks/useToast';
 import { SearchableSelect } from '@/components/ui/SearchableSelect';
 import { StatusBadge } from '@/components/ui/Badge';
 import { ToggleSwitch } from '@/components/ui/ToggleSwitch';
 import { JobCardDetailsModal } from '@/components/job-card/JobCardDetailsModal';
 import { JobLine, type JobLineState } from './JobLine';
+import {
+  buildScanNote,
+  generateJobCardId,
+  isJobLineComplete,
+  isPristineJobLine,
+  sortJobCards,
+  summarizeJobCards,
+  type SubmittedSortKey,
+} from './jobFormUtils';
 import { formatCurrency } from '@/lib/currencyUtils';
 import { getLocalDateString } from '@/lib/dateUtils';
+import { describeBillNoJump } from '@/lib/billNoUtils';
 import { groupJobsByCard } from '@/lib/reportUtils';
+import { buildCollectionRecords } from '@/lib/customerBalanceUtils';
 import {
   getJobCardPaymentSummary,
   getPaymentStatusFromAmounts,
@@ -24,24 +45,9 @@ import {
   isWagenAutosCustomerLabel,
   isWwCustomer as isWwCustomerLabel,
 } from '@/constants/customers';
-import type { CommissionWorker, Customer, Job } from '@/types';
+import type { CommissionWorker, Customer, Job, RmpBillScanField, RmpBillScanResult } from '@/types';
+import { RMP_HANDLERS, type RmpHandler, workerMatchesRmpHandler } from '@/constants/domain';
 import './JobForm.css';
-
-function generateJobCardId(jobDate: string, existingJobs: Job[]) {
-  const [, month = '', day = ''] = jobDate.split('-');
-  const prefix = `${day}${month}`;
-  let maxSerial = 0;
-
-  existingJobs.forEach((job) => {
-    const id = job.jobCardId || '';
-    const match = id.match(new RegExp(`^${prefix}(\\d{3})$`));
-    if (match) {
-      maxSerial = Math.max(maxSerial, Number(match[1]));
-    }
-  });
-
-  return `${prefix}${String(maxSerial + 1).padStart(3, '0')}`;
-}
 
 function isWagenAutosCustomer(customer?: Customer | null) {
   return Boolean(customer && isWagenAutosCustomerLabel(customer.name, customer.shortCode));
@@ -72,14 +78,6 @@ function formatCustomerLabel(customer: Customer) {
   return customer.name;
 }
 
-type SubmittedSortKey = 'card' | 'customer' | 'lines' | 'finalBill' | 'commission' | 'paid' | 'status';
-
-const paymentStatusOrder: Record<'Paid' | 'Pending' | 'Partially Paid', number> = {
-  Pending: 0,
-  'Partially Paid': 1,
-  Paid: 2,
-};
-
 function createEmptyJobLine(): JobLineState {
   return {
     id: `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
@@ -91,24 +89,21 @@ function createEmptyJobLine(): JobLineState {
   };
 }
 
-function isJobLineComplete(line: JobLineState) {
-  return Boolean(line.workType) && line.quantity > 0 && (parseFloat(line.amount) || 0) > 0;
-}
-
-function isPristineJobLine(line: JobLineState) {
-  const commissionRaw = (line.commission || '').trim();
-  const commissionValue = commissionRaw === '' ? 0 : parseFloat(commissionRaw) || 0;
-  return (
-    !line.workType &&
-    line.quantity === 1 &&
-    (line.amount || '').trim() === '' &&
-    commissionValue === 0 &&
-    !line.commissionWorker
-  );
-}
+const SCAN_FIELD_LABELS: Record<RmpBillScanField, string> = {
+  dcNo: 'DC no',
+  date: 'Date',
+  vehicleNo: 'Vehicle no',
+  vehicleModel: 'Model',
+  roNo: 'RO no',
+  lines: 'Work lines',
+  handler: 'Handler',
+};
 
 export function JobForm() {
-  const { getCustomer, jobs, addJobsBulk, updateJob, deleteJob, getCommissionWorkersForCustomer, updateCustomer, addCustomer, addWorkType } = useDataStore();
+  const { getCustomer, jobs: rawJobs, payments, addJobsBulk, updateJob, deleteJob, getCommissionWorkersForCustomer, addCustomer, addWorkType } = useDataStore();
+  const jobs = useResolvedJobs();
+  const { getCardExcess, planCardCollection, syncCardExcess, removeCardExcess } =
+    useCardCollection();
   const { data: allCustomers = [] } = useCustomersQuery();
   const { data: workTypes = [] } = useWorkTypesQuery();
   const toast = useToast();
@@ -135,7 +130,7 @@ export function JobForm() {
   const [vehicleNo, setVehicleNo] = useState('');
   const [dcDate, setDcDate] = useState('');
   const [dcApproval, setDcApproval] = useState(false);
-  const [rmpHandler, setRmpHandler] = useState<'Bhai' | 'Raja' | null>(null);
+  const [rmpHandler, setRmpHandler] = useState<RmpHandler | null>(null);
   const [jobFlowType, setJobFlowType] = useState<'slw_work' | 'agent_work'>('slw_work');
   const [externalDc, setExternalDc] = useState(false);
   const [agentName, setAgentName] = useState('');
@@ -154,6 +149,13 @@ export function JobForm() {
   const [editingJobIds, setEditingJobIds] = useState<number[]>([]);
   const [cardCommissionWorker, setCardCommissionWorker] = useState<CommissionWorker | null>(null);
   const [cardTotalCommission, setCardTotalCommission] = useState('');
+  const [scannedPhoto, setScannedPhoto] = useState<PreparedPhoto | null>(null);
+  const [scanReview, setScanReview] = useState<RmpBillScanResult | null>(null);
+  const [isScanPhotoOpen, setIsScanPhotoOpen] = useState(false);
+  const scanInputRef = useRef<HTMLInputElement>(null);
+  const scanMutation = useScanRmpBillMutation();
+  const [scanError, setScanError] = useState<string | null>(null);
+  const savePhotoMutation = useSaveJobCardPhotoMutation();
   const [submittedSort, setSubmittedSort] = useState<{ key: SubmittedSortKey; order: 'asc' | 'desc' }>(
     { key: 'finalBill', order: 'desc' }
   );
@@ -221,7 +223,7 @@ export function JobForm() {
   useEffect(() => {
     if (!showRmpHandlerField || !rmpHandler || !useWorkerCommission) return;
     const matched = sortedCommissionWorkers.find(
-      (w) => w.name.trim().toLowerCase() === rmpHandler.toLowerCase()
+      (w) => workerMatchesRmpHandler(w.name, rmpHandler)
     );
     if (matched) setCardCommissionWorker(matched);
   }, [rmpHandler, showRmpHandlerField, sortedCommissionWorkers, useWorkerCommission]);
@@ -229,6 +231,59 @@ export function JobForm() {
   useEffect(() => {
     if (!showRmpHandlerField) setRmpHandler(null);
   }, [showRmpHandlerField]);
+
+  const scanStatusQuery = useScanStatusQuery(showRmpHandlerField && !isEditMode);
+  const scanMode = scanStatusQuery.data?.mode ?? null;
+
+  // Same DC number on the same date is the same vehicle job; the backend refuses it too.
+  const duplicateDcJob = useMemo(() => {
+    const trimmedDcNo = dcNo.trim();
+    if (!showRmpHandlerField || !selectedCustomer || !trimmedDcNo || !dcDate) return null;
+    return (
+      rawJobs.find(
+        (job) =>
+          job.customerId === selectedCustomer.id &&
+          (job.dcNo || '').trim() === trimmedDcNo &&
+          job.dcDate === dcDate &&
+          !editingJobIds.includes(job.id)
+      ) ?? null
+    );
+  }, [showRmpHandlerField, selectedCustomer, dcNo, dcDate, rawJobs, editingJobIds]);
+
+  const nextBillNoQuery = useNextRmpBillNoQuery(rmpHandler, showRmpHandlerField && !isEditMode);
+  const suggestedBillNo = nextBillNoQuery.data?.billNo ?? '';
+  const lastSuggestedBillNo = useRef('');
+  const billNoIsAuto = !isEditMode && suggestedBillNo !== '' && billNo === suggestedBillNo;
+  const billNoJumpWarning =
+    !isEditMode && showRmpHandlerField && !billNoIsAuto
+      ? describeBillNoJump(billNo, suggestedBillNo)
+      : null;
+
+  useEffect(() => {
+    if (isEditMode) return;
+    const previous = lastSuggestedBillNo.current;
+    lastSuggestedBillNo.current = suggestedBillNo;
+    // Only replace a number the form filled in itself; one the user typed stays.
+    setBillNo((current) => {
+      if (current.trim() && current !== previous) return current;
+      return suggestedBillNo;
+    });
+  }, [suggestedBillNo, isEditMode]);
+
+  useEffect(() => {
+    if (!showRmpHandlerField || !showDcFields || isEditMode || dcApproval) return;
+    setDcDate((prev) => prev || jobDate);
+  }, [showRmpHandlerField, showDcFields, isEditMode, dcApproval, jobDate]);
+
+  const handleJobDateChange = (nextDate: string) => {
+    // RMP DC date follows the job date until the user picks a different DC date.
+    // A DC date read off the slip is fixed: the job date may move earlier, the DC date may not.
+    const dcDateFromSlip = Boolean(scanReview?.date) && dcDate === scanReview?.date;
+    if (showRmpHandlerField && showDcFields && !dcApproval && !dcDateFromSlip && (!dcDate || dcDate === jobDate)) {
+      setDcDate(nextDate);
+    }
+    setJobDate(nextDate);
+  };
 
   useEffect(() => {
     if (!showAgentFlowFields) {
@@ -245,16 +300,32 @@ export function JobForm() {
   const agentCommission = useAgentCommission ? (parseFloat(agentCommissionAmount) || 0) : 0;
   const agentTds = useAgentCommission ? (parseFloat(agentTdsAmount) || 0) : 0;
   const agentNetPayable = useAgentCommission ? Math.max(0, totalAmount - agentCommission - agentTds) : 0;
+  const enteredPaidAmount = paymentIntent === 'now' ? parseFloat(paidAmount) || 0 : 0;
+  const nextCardId = useMemo(() => generateJobCardId(jobDate, jobs), [jobDate, jobs]);
+  const editingCardId = useMemo(
+    () => rawJobs.find((job) => editingJobIds.includes(job.id))?.jobCardId || '',
+    [rawJobs, editingJobIds]
+  );
+  const collectionPlan = planCardCollection({
+    customer: selectedCustomer,
+    cardId: isEditMode ? editingCardId : nextCardId,
+    cardFinalBill: totalAmount + totalCommission,
+    collected: enteredPaidAmount,
+    cardJobIds: isEditMode ? editingJobIds : undefined,
+  });
   const summary = {
     totalAmount,
     totalCommission,
     netValue: totalAmount,
     finalValue: totalAmount + totalCommission,
+    paidValue: collectionPlan.paidOnCard,
+    pendingValue: Math.max(0, totalAmount + totalCommission - collectionPlan.paidOnCard),
+    earlierDuesValue: collectionPlan.appliedToEarlierDues,
+    advanceValue: collectionPlan.extraCredit,
     agentCommission,
     agentTds,
     agentNetPayable,
   };
-  const nextCardId = useMemo(() => generateJobCardId(jobDate, jobs), [jobDate, jobs]);
 
   useEffect(() => {
     if (!useWorkerCommission) {
@@ -344,49 +415,10 @@ export function JobForm() {
     () => todayJobCards.find((group) => group.key === selectedCardKey) || null,
     [todayJobCards, selectedCardKey]
   );
-  const sortedTodayJobCards = useMemo(() => {
-    const collator = new Intl.Collator('en-IN', { sensitivity: 'base' });
-    const direction = submittedSort.order === 'asc' ? 1 : -1;
-    return [...todayJobCards].sort((a, b) => {
-      if (submittedSort.key === 'card') {
-        const aCard = a.primary.jobCardId || `LEGACY-${a.primary.id}`;
-        const bCard = b.primary.jobCardId || `LEGACY-${b.primary.id}`;
-        return collator.compare(aCard, bCard) * direction;
-      }
-
-      if (submittedSort.key === 'customer') {
-        const aName = getCustomer(a.primary.customerId)?.name || 'Unknown';
-        const bName = getCustomer(b.primary.customerId)?.name || 'Unknown';
-        return collator.compare(aName, bName) * direction;
-      }
-
-      if (submittedSort.key === 'lines') {
-        return (a.jobs.length - b.jobs.length) * direction;
-      }
-
-      if (submittedSort.key === 'finalBill') {
-        const aBill = getJobCardPaymentSummary(a.jobs).finalBill;
-        const bBill = getJobCardPaymentSummary(b.jobs).finalBill;
-        return (aBill - bBill) * direction;
-      }
-
-      if (submittedSort.key === 'commission') {
-        const aComm = a.jobs.reduce((sum, job) => sum + (job.commissionAmount || 0), 0);
-        const bComm = b.jobs.reduce((sum, job) => sum + (job.commissionAmount || 0), 0);
-        return (aComm - bComm) * direction;
-      }
-
-      if (submittedSort.key === 'paid') {
-        const aPaid = getJobCardPaymentSummary(a.jobs).paid;
-        const bPaid = getJobCardPaymentSummary(b.jobs).paid;
-        return (aPaid - bPaid) * direction;
-      }
-
-      const aStatus = getJobCardPaymentSummary(a.jobs).status;
-      const bStatus = getJobCardPaymentSummary(b.jobs).status;
-      return (paymentStatusOrder[aStatus] - paymentStatusOrder[bStatus]) * direction;
-    });
-  }, [todayJobCards, submittedSort, getCustomer]);
+  const sortedTodayJobCards = useMemo(
+    () => sortJobCards(todayJobCards, submittedSort, (id) => getCustomer(id)?.name),
+    [todayJobCards, submittedSort, getCustomer]
+  );
   const toggleSubmittedSort = (key: SubmittedSortKey) => {
     setSubmittedSort((prev) =>
       prev.key === key
@@ -398,43 +430,10 @@ export function JobForm() {
     if (submittedSort.key !== key) return '↕';
     return submittedSort.order === 'asc' ? '↑' : '↓';
   };
-  const jobCardsMetrics = useMemo(() => {
-    let totalFinal = 0;
-    let totalPaid = 0;
-    let totalPending = 0;
-    let byCash = 0;
-    let byBank = 0;
-    let byUPI = 0;
-    let byCheque = 0;
-
-    todayJobCards.forEach((group) => {
-      const payment = getJobCardPaymentSummary(group.jobs);
-      totalFinal += payment.finalBill;
-      totalPaid += payment.paid;
-      totalPending += payment.pending;
-
-      group.jobs.forEach((job) => {
-        const paid = job.paidAmount || 0;
-        if (paid > 0) {
-          if (job.paymentMode === 'Cash') byCash += paid;
-          else if (job.paymentMode === 'Bank') byBank += paid;
-          else if (job.paymentMode === 'UPI') byUPI += paid;
-          else if (job.paymentMode === 'Cheque') byCheque += paid;
-        }
-      });
-    });
-
-    return {
-      count: todayJobCards.length,
-      totalFinal,
-      totalPaid,
-      totalPending,
-      byCash,
-      byBank,
-      byUPI,
-      byCheque,
-    };
-  }, [todayJobCards]);
+  const jobCardsMetrics = useMemo(
+    () => summarizeJobCards(todayJobCards, buildCollectionRecords(rawJobs, payments)),
+    [todayJobCards, rawJobs, payments]
+  );
   const emptyCardsMessage =
     cardViewMode === 'today'
       ? 'No JobCards created today.'
@@ -558,6 +557,19 @@ export function JobForm() {
       return;
     }
 
+    if (duplicateDcJob && !isEditMode) {
+      toast.error(
+        'Error',
+        `DC ${dcNo.trim()} dated ${dcDate} is already on job card ${duplicateDcJob.jobCardId ?? duplicateDcJob.id}`
+      );
+      return;
+    }
+
+    if (!isEditMode && showRmpHandlerField && dcDate && jobDate > dcDate) {
+      toast.error('Error', 'Job date cannot be after the DC date');
+      return;
+    }
+
     if (showDcFields && !dcNo.trim() && !dcApproval) {
       toast.error('Error', 'For DC customers, enter DC Number or mark DC waived');
       return;
@@ -592,6 +604,30 @@ export function JobForm() {
           ? allocateAcrossLines(lineFinalBills, enteredPaidAmount)
           : linesForSubmit.map(() => 0);
 
+      const cardFinalBill = lineFinalBills.reduce((sum, bill) => sum + bill, 0);
+
+      // Cash beyond this card's own bill clears the customer's older cards. It cannot
+      // sit on job.paidAmount (that column is capped at each line's bill), so it goes
+      // out as a voucher keyed to this card.
+      const settleExcess = async (cardId: string, collected: number) => {
+        const excess = await syncCardExcess({
+          customer: selectedCustomer,
+          cardId,
+          cardFinalBill,
+          collected,
+          date: jobDate,
+          paymentMode,
+          cardJobIds: isEditMode ? editingJobIds : undefined,
+        });
+
+        if (excess > 0) {
+          toast.info(
+            'Applied to earlier dues',
+            `${formatCurrency(excess)} over this card was settled against ${selectedCustomer.name}'s older balance`
+          );
+        }
+      };
+
       if (isEditMode && editingJobIds.length > 0) {
         // EDIT MODE: sync lines (update existing, create added lines, delete removed lines)
         const existingJobs = editingJobIds
@@ -610,7 +646,6 @@ export function JobForm() {
             useWorkerCommission && cardCommissionWorker ? cardCommissionWorker.id : undefined,
           commissionWorkerName:
             useWorkerCommission && cardCommissionWorker ? cardCommissionWorker.name : undefined,
-          netAmount: parseFloat(line.amount),
           paymentStatus:
             paymentIntent === 'now' && enteredPaidAmount > 0
               ? getPaymentStatusFromAmounts(paidAllocations[index] || 0, lineFinalBills[index] || 0)
@@ -665,30 +700,8 @@ export function JobForm() {
           await Promise.all(removedJobs.map((job) => deleteJob(job.id)));
         }
 
-        // Create advance if payment > finalBill (edit mode)
-        if (selectedCustomer && paymentIntent === 'now' && enteredPaidAmount > 0) {
-          const enteredPaidAmount = parseFloat(paidAmount) || 0;
-          const overpayment = Math.max(0, enteredPaidAmount - summary.finalValue);
-          if (overpayment > 0) {
-            const currentAdvance = Number(selectedCustomer.advanceBalance) || 0;
-            await updateCustomer(selectedCustomer.id, {
-              advanceBalance: currentAdvance + overpayment,
-            });
-            toast.info('Advance Created', `₹${overpayment.toFixed(2)} saved as advance for ${selectedCustomer.name}`);
-          }
-        }
-
-        // Deduct advance if it was applied during edit
-        if (selectedCustomer && paymentIntent === 'now' && enteredPaidAmount > 0) {
-          const enteredPaidAmount = parseFloat(paidAmount) || 0;
-          const currentAdvance = Number(selectedCustomer.advanceBalance) || 0;
-          const advanceUsed = Math.min(enteredPaidAmount, currentAdvance);
-          if (advanceUsed > 0 && advanceUsed < currentAdvance) {
-            // Only deduct if not creating advance
-            await updateCustomer(selectedCustomer.id, {
-              advanceBalance: Math.max(0, currentAdvance - advanceUsed),
-            });
-          }
+        if (baseCardId) {
+          await settleExcess(baseCardId, enteredPaidAmount);
         }
 
         toast.success('Success', 'JobCard updated successfully');
@@ -709,7 +722,6 @@ export function JobForm() {
             useWorkerCommission && cardCommissionWorker ? cardCommissionWorker.id : undefined,
           commissionWorkerName:
             useWorkerCommission && cardCommissionWorker ? cardCommissionWorker.name : undefined,
-          netAmount: parseFloat(line.amount),
           date: jobDate,
           paymentStatus:
             paymentIntent === 'now' && enteredPaidAmount > 0
@@ -742,29 +754,22 @@ export function JobForm() {
         await addJobsBulk(newJobs);
         toast.success('Success', `JobCard ${jobCardId} created with ${newJobs.length} line(s)`);
 
-        // Create advance if payment > finalBill
-        if (selectedCustomer && paymentIntent === 'now' && enteredPaidAmount > 0) {
-          const enteredPaidAmount = parseFloat(paidAmount) || 0;
-          const overpayment = Math.max(0, enteredPaidAmount - summary.finalValue);
-          if (overpayment > 0) {
-            const currentAdvance = Number(selectedCustomer.advanceBalance) || 0;
-            await updateCustomer(selectedCustomer.id, {
-              advanceBalance: currentAdvance + overpayment,
-            });
-            toast.info('Advance Created', `₹${overpayment.toFixed(2)} saved as advance for ${selectedCustomer.name}`);
-          }
-        }
-      }
+        await settleExcess(jobCardId, enteredPaidAmount);
 
-      // Deduct advance if it was applied during creation (edit mode)
-      if (selectedCustomer && paymentIntent === 'now' && enteredPaidAmount > 0) {
-        const enteredPaidAmount = parseFloat(paidAmount) || 0;
-        const currentAdvance = Number(selectedCustomer.advanceBalance) || 0;
-        const advanceUsed = Math.min(enteredPaidAmount, currentAdvance);
-        if (advanceUsed > 0) {
-          await updateCustomer(selectedCustomer.id, {
-            advanceBalance: Math.max(0, currentAdvance - advanceUsed),
-          });
+        if (scannedPhoto && showRmpHandlerField) {
+          const photoPayload = {
+            jobCardId,
+            photo: { mediaType: scannedPhoto.mediaType, dataBase64: scannedPhoto.dataBase64 },
+          };
+          try {
+            await savePhotoMutation.mutateAsync(photoPayload).catch(() =>
+              // One retry: a dropped mobile connection is the usual cause.
+              savePhotoMutation.mutateAsync(photoPayload)
+            );
+          } catch (photoError) {
+            const photoMsg = photoError instanceof Error ? photoError.message : 'Please try again.';
+            toast.error('DC photo not saved', `Job card ${jobCardId} is saved, but its DC photo was not. ${photoMsg}`);
+          }
         }
       }
 
@@ -781,6 +786,8 @@ export function JobForm() {
       setDcDate('');
       setDcApproval(false);
       setRmpHandler(null);
+      setScannedPhoto(null);
+      setScanReview(null);
       setJobFlowType('slw_work');
       setExternalDc(false);
       setAgentName('');
@@ -794,14 +801,80 @@ export function JobForm() {
       console.error('Error saving job:', error);
       const msg = error instanceof Error ? error.message : null;
       toast.error('Error', msg || `Failed to ${isEditMode ? 'update' : 'create'} job. Please try again.`);
+      // Someone else may have taken the suggested bill number; fetch the next free one.
+      if (!isEditMode) void nextBillNoQuery.refetch();
     } finally {
       setIsSubmitting(false);
+    }
+  };
+
+  const applyScanResult = (scan: RmpBillScanResult) => {
+    if (scan.dcNo) setDcNo(scan.dcNo);
+    if (scan.vehicleNo) setVehicleNo(scan.vehicleNo);
+    if (scan.date) {
+      setDcDate(scan.date);
+      if (scan.date <= today) setJobDate(scan.date);
+    }
+    setDcApproval(false);
+    setJobFlowType('slw_work');
+    if (scan.handler) setRmpHandler(scan.handler);
+
+    const scanNote = buildScanNote(scan);
+    const previousScanNote = buildScanNote(scanReview);
+    if (scanNote) {
+      setNotes((prev) => (!prev.trim() || prev === previousScanNote ? scanNote : `${prev.trim()} · ${scanNote}`));
+    }
+
+    if (scan.lines.length > 0) {
+      const scannedLines = scan.lines.map((line) => ({
+        ...createEmptyJobLine(),
+        workType: workTypes.find((workType) => workType.name === line.workTypeName) ?? null,
+        quantity: line.quantity,
+      }));
+      // Lines the user already priced are kept; untouched ones are replaced by the slip's lines.
+      setJobLines((prev) =>
+        prev.some((line) => (line.amount || '').trim()) ? [...prev, ...scannedLines] : scannedLines
+      );
+    }
+  };
+
+  const handleScanFile = async (file: File) => {
+    setScanError(null);
+    try {
+      const photo = await preparePhotoForUpload(file);
+      const scan = await scanMutation.mutateAsync({
+        mediaType: photo.mediaType,
+        dataBase64: photo.dataBase64,
+      });
+      applyScanResult(scan);
+      setScannedPhoto(photo);
+      setScanReview(scan);
+      if (scan.source === 'offline') {
+        if (scan.dcNo) {
+          toast.success('DC no read', `DC ${scan.dcNo}. Fill in the rest by hand.`);
+        } else {
+          toast.info('DC no not found', 'The photo is kept. Type the DC number and the rest by hand.');
+        }
+      } else if (scan.uncertainFields.length > 0) {
+        toast.info(
+          'DC read: please check',
+          scan.uncertainFields.map((field) => SCAN_FIELD_LABELS[field]).join(', ')
+        );
+      } else {
+        toast.success('DC read', 'Check the card, then enter amounts and commission.');
+      }
+    } catch (error) {
+      const msg = error instanceof Error ? error.message : 'Please try again.';
+      setScanError(msg);
+      toast.error('Could not read the DC', msg);
     }
   };
 
   const handleEditCard = (card?: typeof selectedTodayCard) => {
     const cardToEdit = card || selectedTodayCard;
     if (!cardToEdit) return;
+    setScannedPhoto(null);
+    setScanReview(null);
 
     const editCustomer = getCustomer(cardToEdit.primary.customerId) || null;
     const editWorkers = editCustomer ? getCommissionWorkersForCustomer(editCustomer.id) : [];
@@ -875,15 +948,29 @@ export function JobForm() {
     }
 
     if (cardToEdit.primary.rmpHandler) {
-      setRmpHandler(cardToEdit.primary.rmpHandler as 'Bhai' | 'Raja');
+      setRmpHandler(cardToEdit.primary.rmpHandler as RmpHandler);
     } else {
       setRmpHandler(null);
     }
 
-    if (cardToEdit.primary.paymentStatus === 'Paid' && cardToEdit.primary.paidAmount) {
+    // Seed from the stored column, never the resolved view: this value is written
+    // straight back on save, so seeding it with a voucher-derived amount would
+    // re-create the duplicate ledger that the voucher migration removed.
+    const storedPrimary =
+      rawJobs.find((job) => job.id === cardToEdit.primary.id) || cardToEdit.primary;
+    const storedCardPaid = cardToEdit.jobs.reduce(
+      (sum, job) => sum + Number(rawJobs.find((raw) => raw.id === job.id)?.paidAmount ?? 0),
+      0
+    );
+    // The card's excess voucher is part of what was collected on this card. Leaving it
+    // out would make an untouched re-save look like the customer took that money back.
+    const collectedOnCard =
+      storedCardPaid + getCardExcess(storedPrimary.customerId, storedPrimary.jobCardId || '');
+
+    if (collectedOnCard > 0) {
       setPaymentIntent('now');
-      setPaidAmount(String(cardToEdit.primary.paidAmount));
-      setPaymentMode(cardToEdit.primary.paymentMode || 'Cash');
+      setPaidAmount(String(collectedOnCard));
+      setPaymentMode(storedPrimary.paymentMode || 'Cash');
     } else {
       setPaymentIntent('later');
       setPaidAmount('');
@@ -910,6 +997,10 @@ export function JobForm() {
 
     try {
       await Promise.all(cardToDelete.jobs.map((job) => deleteJob(job.id)));
+      await removeCardExcess(
+        cardToDelete.primary.customerId,
+        cardToDelete.primary.jobCardId || ''
+      );
       toast.success('Success', `JobCard ${cardId} deleted`);
       setSelectedCardKey(null);
     } catch (error) {
@@ -1012,6 +1103,8 @@ export function JobForm() {
     setDcDate('');
     setDcApproval(false);
     setRmpHandler(null);
+    setScannedPhoto(null);
+    setScanReview(null);
     setJobFlowType('slw_work');
     setAgentName('');
     setAgentCommissionAmount('');
@@ -1096,7 +1189,6 @@ export function JobForm() {
         commissionAmount: 0,
         commissionWorkerId: palanisamyWorker.id,
         commissionWorkerName: palanisamyWorker.name,
-        netAmount: lineAmount,
         date: jobDate,
         paymentStatus: 'Pending',
         paymentMode: undefined,
@@ -1146,6 +1238,19 @@ export function JobForm() {
   };
 
   const todayLabel = new Date().toLocaleDateString('en-GB', { day: '2-digit', month: 'short' });
+  const metricsTitle = cardViewMode === 'today' ? "Today's submitted" : 'Range submitted';
+  const metricsPeriodLabel =
+    cardViewMode === 'today'
+      ? todayLabel
+      : filterStartDate && filterEndDate
+        ? `${new Date(`${filterStartDate}T00:00:00`).toLocaleDateString('en-GB', {
+            day: '2-digit',
+            month: 'short',
+          })} - ${new Date(`${filterEndDate}T00:00:00`).toLocaleDateString('en-GB', {
+            day: '2-digit',
+            month: 'short',
+          })}`
+        : 'Range';
 
   return (
     <div className="jobs-screen">
@@ -1201,7 +1306,7 @@ export function JobForm() {
                   type="date"
                   className="form-input"
                   value={jobDate}
-                  onChange={(e) => setJobDate(e.target.value)}
+                  onChange={(e) => handleJobDateChange(e.target.value)}
                   max={today}
                   required
                 />
@@ -1237,6 +1342,108 @@ export function JobForm() {
               </div>
             )}
 
+            {showRmpHandlerField && !isEditMode && (
+              <div className="dc-scan-panel">
+                <input
+                  ref={scanInputRef}
+                  type="file"
+                  accept="image/*"
+                  hidden
+                  onChange={(e) => {
+                    const file = e.target.files?.[0];
+                    e.target.value = '';
+                    if (file) void handleScanFile(file);
+                  }}
+                />
+                <div className="dc-scan-head">
+                  <button
+                    type="button"
+                    className="btn-scan-dc"
+                    onClick={() => scanInputRef.current?.click()}
+                    disabled={scanMutation.isPending}
+                  >
+                    {scanMutation.isPending ? 'Reading DC…' : scanReview ? 'Re-scan DC' : 'Scan DC'}
+                  </button>
+                  <span className={`dc-scan-hint${scanError ? ' is-error' : ''}`}>
+                    {scanMutation.isPending
+                      ? scanMode === 'offline'
+                        ? 'Reading the DC number…'
+                        : 'Reading the slip. This can take up to a minute.'
+                      : scanError
+                        ? `Could not read the DC: ${scanError}`
+                        : scanReview?.source === 'offline'
+                          ? 'Only the DC number is read offline. Fill in the rest by hand; the photo is kept with the card.'
+                          : scanReview
+                            ? 'Filled from the DC. Check the items marked “check”, then enter amounts and commission.'
+                            : scanMode === 'offline'
+                              ? 'Offline mode: reads the DC number and keeps the photo. Add a Claude key to read the whole slip.'
+                              : 'Photograph the Ramani Motors work order to fill this card.'}
+                  </span>
+                </div>
+                {scanReview?.notice && <p className="dc-scan-notice">{scanReview.notice}</p>}
+                {scanReview && scannedPhoto && (
+                  <div className="dc-scan-review">
+                    <button
+                      type="button"
+                      className="dc-scan-thumb-btn"
+                      onClick={() => setIsScanPhotoOpen(true)}
+                      title="View DC photo"
+                    >
+                      <img className="dc-scan-thumb" src={scannedPhoto.previewUrl} alt="Scanned DC" />
+                    </button>
+                    <dl className="dc-scan-fields">
+                      {(
+                        (scanReview.source === 'offline'
+                          ? [['dcNo', scanReview.dcNo]]
+                          : [
+                              ['dcNo', scanReview.dcNo],
+                              ['date', scanReview.date],
+                              ['vehicleNo', scanReview.vehicleNo],
+                              ['vehicleModel', scanReview.vehicleModel],
+                              ['roNo', scanReview.roNo],
+                              ['handler', scanReview.handler],
+                            ]) as Array<[RmpBillScanField, string | null]>
+                      ).map(([field, value]) => (
+                        <div
+                          key={field}
+                          className={`dc-scan-field${scanReview.uncertainFields.includes(field) ? ' is-uncertain' : ''}`}
+                        >
+                          <dt>{SCAN_FIELD_LABELS[field]}</dt>
+                          <dd>
+                            {value || '—'}
+                            {scanReview.uncertainFields.includes(field) && <span className="dc-scan-check">check</span>}
+                          </dd>
+                        </div>
+                      ))}
+                      {scanReview.handlerReason && (
+                        <div className="dc-scan-field dc-scan-wide">
+                          <dt>Why this handler</dt>
+                          <dd>{scanReview.handlerReason}</dd>
+                        </div>
+                      )}
+                      {scanReview.lines.map((line, index) => (
+                        <div
+                          key={`${index}-${line.text}`}
+                          className={`dc-scan-field dc-scan-wide${line.workTypeName && line.workTypeName !== 'Other' ? '' : ' is-uncertain'}`}
+                        >
+                          <dt>Slip line {index + 1}</dt>
+                          <dd>
+                            “{line.text}” × {line.quantity} → {line.workTypeName ?? 'pick a work type'}
+                          </dd>
+                        </div>
+                      ))}
+                    </dl>
+                  </div>
+                )}
+                <DcPhotoViewer
+                  isOpen={isScanPhotoOpen}
+                  onClose={() => setIsScanPhotoOpen(false)}
+                  src={scannedPhoto?.previewUrl ?? null}
+                  subtitle={scanReview?.dcNo ? `DC ${scanReview.dcNo}` : undefined}
+                />
+              </div>
+            )}
+
             <div className="work-lines-section">
               <div className="work-lines-head">
                 <span className="work-lines-title">
@@ -1244,16 +1451,24 @@ export function JobForm() {
                 </span>
                 {showBillNoField && (
                   <div className="bill-no-inline">
-                    <label className="bill-no-label">Bill No <span className="req-star">*</span></label>
+                    <label className="bill-no-label">
+                      Bill No <span className="req-star">*</span>
+                      {billNoIsAuto && <span className="bill-no-auto">auto</span>}
+                    </label>
                     <input
                       type="text"
                       className="bill-no-input mono"
                       value={billNo}
                       onChange={(e) => setBillNo(e.target.value)}
-                      placeholder="Bill number"
+                      placeholder={showRmpHandlerField && !rmpHandler ? 'Pick handler' : 'Bill number'}
                       maxLength={40}
                       required={showBillNoField}
                     />
+                    {billNoJumpWarning && (
+                      <span className="bill-no-warn" role="status">
+                        {billNoJumpWarning}
+                      </span>
+                    )}
                   </div>
                 )}
                 <button type="button" className="btn-add-line" onClick={handleAddLine}>
@@ -1265,7 +1480,7 @@ export function JobForm() {
                 <div className="wl-col-header">
                   <span>WORK TYPE</span>
                   <span>QTY</span>
-                  <span>AMOUNT ₹</span>
+                  <span>LINE TOTAL ₹</span>
                   <span />
                 </div>
                 {jobLines.map((line) => (
@@ -1311,7 +1526,7 @@ export function JobForm() {
               <div className="form-group">
                 <label className="form-label">RMP Handler</label>
                 <div className="seg-control rmp-seg">
-                  {(['Bhai', 'Raja'] as const).map((handler) => (
+                  {RMP_HANDLERS.map((handler) => (
                     <button
                       key={handler}
                       type="button"
@@ -1350,10 +1565,9 @@ export function JobForm() {
                         {externalDc ? (
                           <option value="Leaf Bhai">Leaf Bhai</option>
                         ) : (
-                          <>
-                            <option value="Bhai">Bhai</option>
-                            <option value="Raja">Raja</option>
-                          </>
+                          RMP_HANDLERS.map((handler) => (
+                            <option key={handler} value={handler}>{handler}</option>
+                          ))
                         )}
                       </select>
                     ) : isRamaniCarsCustomer(selectedCustomer) ? (
@@ -1473,6 +1687,11 @@ export function JobForm() {
                       onChange={(e) => setDcNo(e.target.value)}
                       placeholder="DC1234"
                     />
+                    {duplicateDcJob && (
+                      <p className="dc-duplicate-warning">
+                        Already on job card {duplicateDcJob.jobCardId ?? duplicateDcJob.id} for this date.
+                      </p>
+                    )}
                   </div>
                   <div className="form-group">
                     <label className="form-label" htmlFor="dc-date">DC Date</label>
@@ -1544,15 +1763,14 @@ export function JobForm() {
                       <button
                         type="button"
                         className="fill-chip"
-                        onClick={() => {
-                          const customerJobs = jobs.filter((j) => j.customerId === selectedCustomer?.id);
-                          const backlog = customerJobs.reduce((sum, job) => {
-                            const due = (Number(job.amount) || 0) + (Number(job.commissionAmount) || 0);
-                            return sum + Math.max(0, due - (job.paidAmount || 0));
-                          }, 0);
-                          const advance = selectedCustomer?.advanceBalance || 0;
-                          setPaidAmount(String(Math.max(0, backlog + summary.finalValue - advance)));
-                        }}
+                        title={
+                          collectionPlan.earlierDues > 0
+                            ? `This card ${formatCurrency(summary.finalValue)} + earlier dues ${formatCurrency(collectionPlan.earlierDues)}`
+                            : 'This card in full'
+                        }
+                        onClick={() =>
+                          setPaidAmount(String(collectionPlan.earlierDues + summary.finalValue))
+                        }
                       >
                         Fill
                       </button>
@@ -1645,6 +1863,42 @@ export function JobForm() {
                 <span className="summary-row-val mono summary-final-val">{formatCurrency(summary.finalValue)}</span>
               </div>
               <div className="summary-row">
+                <span className="summary-row-label">Paid</span>
+                <span className="summary-row-val mono is-green">{formatCurrency(summary.paidValue)}</span>
+              </div>
+              <div className="summary-row">
+                <span className="summary-row-label">Pending</span>
+                <span className="summary-row-val mono is-red">{formatCurrency(summary.pendingValue)}</span>
+              </div>
+              {collectionPlan.earlierDues > 0 && (
+                <div className="summary-row">
+                  <span className="summary-row-label">Earlier dues</span>
+                  <span className="summary-row-val mono is-red">
+                    {formatCurrency(collectionPlan.earlierDues)}
+                  </span>
+                </div>
+              )}
+              {summary.earlierDuesValue > 0 && (
+                <div className="summary-row">
+                  <span className="summary-row-label">Settles earlier dues</span>
+                  <span className="summary-row-val mono is-green">
+                    {formatCurrency(summary.earlierDuesValue)}
+                  </span>
+                </div>
+              )}
+              {summary.advanceValue > 0 && (
+                <div className="summary-row">
+                  <span className="summary-row-label">Extra credit</span>
+                  <span className="summary-row-val mono is-amber">{formatCurrency(summary.advanceValue)}</span>
+                </div>
+              )}
+              {paymentIntent === 'now' && (
+                <div className="summary-row">
+                  <span className="summary-row-label">Mode</span>
+                  <span className="summary-row-val mono">{paymentMode}</span>
+                </div>
+              )}
+              <div className="summary-row">
                 <span className="summary-row-label">Net income</span>
                 <span className="summary-row-val mono is-green">{formatCurrency(summary.netValue)}</span>
               </div>
@@ -1654,8 +1908,8 @@ export function JobForm() {
           {/* Today's metrics */}
           <div className="njc-metrics-card">
             <div className="njc-metrics-head">
-              <span>Today's metrics</span>
-              <span className="metrics-date mono">{todayLabel}</span>
+              <span>{metricsTitle}</span>
+              <span className="metrics-date mono">{metricsPeriodLabel}</span>
             </div>
             <div className="njc-metrics-body">
               <div className="metrics-grid">
@@ -1838,7 +2092,7 @@ export function JobForm() {
                   const firstLine = group.jobs[0];
                   const extra = group.jobs.length - 1;
                   const linesDesc = extra > 0 ? `${firstLine.workTypeName} +${extra}` : firstLine.workTypeName;
-                  const totalComm = group.jobs.reduce((s, j) => s + (j.commissionAmount || 0), 0);
+                  const totalComm = group.jobs.reduce((s, j) => s + (Number(j.commissionAmount) || 0), 0);
 
                   return (
                     <tr

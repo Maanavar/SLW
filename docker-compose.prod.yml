@@ -1,3 +1,7 @@
+# Own project name: the dev compose file also resolves to project "slw", and two files sharing a
+# project and a service name makes `up` replace one stack's postgres with the other's.
+name: slw-prod
+
 services:
   postgres:
     image: postgres:16-alpine
@@ -32,6 +36,15 @@ services:
       ADMIN_API_KEY: ${ADMIN_API_KEY:?set ADMIN_API_KEY}
       AUTH_SESSION_SECRET: ${AUTH_SESSION_SECRET:?set AUTH_SESSION_SECRET}
       AUTH_SESSION_HOURS: ${AUTH_SESSION_HOURS:-12}
+      # Optional: without it, DC scanning reads only the DC number (offline).
+      ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY:-}
+      BACKUP_DIRECTORY: /backups
+      BACKUP_COPY_DIRECTORY: ${BACKUP_COPY_DIRECTORY:-}
+      BACKUP_SCHEDULE_HOURS: ${BACKUP_SCHEDULE_HOURS:-24}
+      BACKUP_RETENTION_DAYS: ${BACKUP_RETENTION_DAYS:-30}
+    volumes:
+      - ./backups:/backups
+      - ./backups-copy:/backups-copy
 
   frontend:
     build:
@@ -56,3 +69,5 @@ services:
 
 volumes:
   slw_postgres_prod_data:
+    # Keep the volume the stack already used under the old implicit project name.
+    name: slw_slw_postgres_prod_data

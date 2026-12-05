@@ -1247,3 +1247,119 @@
   .fin-stats-3 { grid-template-columns: 1fr; }
   .fin-pg-title { font-size: 17px; }
 }
+
+/* ── TDS liability panel ─────────────────────────────────────────────────── */
+
+.tds-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+
+.tds-head-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.tds-agents-head {
+  margin-top: 16px;
+}
+
+.tds-note {
+  margin: 10px 0 0;
+  font-size: 12.5px;
+  line-height: 1.5;
+  color: var(--text-muted);
+}
+
+.tds-cell-input {
+  padding: 5px 8px;
+  border: 1px solid var(--border);
+  border-radius: 5px;
+  background: var(--bg-elev);
+  color: var(--text);
+  font-size: 13px;
+  min-width: 110px;
+}
+
+.tds-cell-input--short {
+  min-width: 70px;
+  width: 80px;
+}
+
+.tds-cell-input:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: -1px;
+}
+
+.tds-warn {
+  margin: 12px 0 0;
+  padding: 9px 12px;
+  border: 1px solid var(--amber-border);
+  border-radius: 6px;
+  background: var(--amber-soft);
+  color: var(--text);
+  font-size: 12.5px;
+  line-height: 1.5;
+}
+
+.tds-form {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  gap: 10px;
+  margin-top: 12px;
+  padding: 12px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--bg-sunk);
+}
+
+.tds-field {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 132px;
+  flex: 1 1 132px;
+}
+
+.tds-field > span {
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--text-muted);
+}
+
+.tds-field input {
+  padding: 6px 8px;
+  border: 1px solid var(--border);
+  border-radius: 5px;
+  background: var(--bg-elev);
+  color: var(--text);
+  font-size: 13px;
+  font-variant-numeric: tabular-nums;
+}
+
+.tds-field input:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: -1px;
+}
+
+.tds-save {
+  background: var(--accent);
+  border-color: var(--accent);
+  color: #fff;
+}
+
+.tds-save:hover:not(:disabled) {
+  background: var(--accent-hover);
+  color: #fff;
+}
+
+.tds-save:disabled {
+  opacity: 0.6;
+  cursor: not-allowed;
+}

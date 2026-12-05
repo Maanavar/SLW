@@ -79,7 +79,9 @@ describe('financeUtils', () => {
     expect(metrics.totalReceived).toBe(400);
     expect(metrics.totalOutstanding).toBe(700);
     expect(metrics.collectionRate).toBeCloseTo(36.36, 2);
-    expect(metrics.averagePaymentDays).toBe(0);
+    // Work on 1 May, cash on 2 May. This used to report 0 days: the voucher carried no
+    // "From JobCard" note, so it matched no card and was left out of the average entirely.
+    expect(metrics.averagePaymentDays).toBe(1);
   });
 
   it('calculates commission due/paid/outstanding values', () => {
@@ -107,6 +109,18 @@ describe('financeUtils', () => {
 
     const metrics = calculateCommissionMetrics(jobs, commissionPayments);
     expect(metrics.commissionDue).toBe(120);
+    expect(metrics.commissionPaid).toBe(80);
+    expect(metrics.commissionOutstanding).toBe(40);
+  });
+
+  it('does not count agent payouts as worker commission paid', () => {
+    const jobs: Job[] = [createJob({ id: 1, commissionAmount: 120, commissionWorkerId: 10, customerId: 1 })];
+    const payments: CommissionPayment[] = [
+      { id: 1, workerId: 10, workerName: 'Ravi', customerId: 1, jobIds: [], amount: '80' as unknown as number, date: '2026-05-03' },
+      { id: 2, workerId: 0, workerName: 'Agent A', customerId: 0, jobIds: [], amount: 5000, date: '2026-05-04', paymentType: 'agent', agentName: 'Agent A' },
+    ];
+
+    const metrics = calculateCommissionMetrics(jobs, payments);
     expect(metrics.commissionPaid).toBe(80);
     expect(metrics.commissionOutstanding).toBe(40);
   });
