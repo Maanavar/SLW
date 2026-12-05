@@ -7,9 +7,9 @@ import { cacheInvalidatePrefix } from '../lib/cache';
 
 const BACKUP_FILE_PREFIX = 'slw-backup-';
 const BACKUP_FILE_SUFFIX = '.json';
-// v2 added tdsRemittances and jobCardPhotos. Older files lack those keys; restore leaves the
-// live tables alone rather than wiping data the file never knew about.
-const BACKUP_SCHEMA_VERSION = 2;
+// v2 added tdsRemittances and jobCardPhotos, v3 agentProfiles. Older files lack those keys;
+// restore leaves the live tables alone rather than wiping data the file never knew about.
+const BACKUP_SCHEMA_VERSION = 3;
 const META_PEEK_BYTES = 4096;
 
 export interface BackupListItem {
@@ -41,6 +41,7 @@ interface BackupPayload {
     systemSettings: unknown[];
     tdsRemittances?: unknown[];
     jobCardPhotos?: unknown[];
+    agentProfiles?: unknown[];
   };
 }
 
@@ -245,6 +246,7 @@ export async function createBackup(options: {
     systemSettings,
     tdsRemittances,
     jobCardPhotoRows,
+    agentProfiles,
   ] = await prisma.$transaction(
     [
       prisma.customer.findMany({ orderBy: { id: 'asc' } }),
@@ -260,6 +262,7 @@ export async function createBackup(options: {
       prisma.systemSetting.findMany({ orderBy: { key: 'asc' } }),
       prisma.tdsRemittance.findMany({ orderBy: { id: 'asc' } }),
       prisma.jobCardPhoto.findMany({ orderBy: { jobCardId: 'asc' } }),
+      prisma.agentProfile.findMany({ orderBy: { id: 'asc' } }),
     ],
     { isolationLevel: 'RepeatableRead' }
   );
@@ -291,6 +294,7 @@ export async function createBackup(options: {
       systemSettings,
       tdsRemittances,
       jobCardPhotos,
+      agentProfiles,
     },
   };
 
@@ -354,6 +358,9 @@ async function resetSequences() {
   await prisma.$executeRawUnsafe(
     `SELECT setval(pg_get_serial_sequence('"tds_remittances"', 'id'), COALESCE((SELECT MAX(id) FROM "tds_remittances"), 1), true);`
   );
+  await prisma.$executeRawUnsafe(
+    `SELECT setval(pg_get_serial_sequence('"agent_profiles"', 'id'), COALESCE((SELECT MAX(id) FROM "agent_profiles"), 1), true);`
+  );
 }
 
 function decodePhotoRows(rows: unknown[]): never[] {
@@ -390,6 +397,7 @@ export async function restoreBackup(
   // Decoded before anything is deleted so a corrupt photo cannot fail the restore halfway.
   const restoresTds = Array.isArray(data.tdsRemittances);
   const restoresPhotos = Array.isArray(data.jobCardPhotos);
+  const restoresAgents = Array.isArray(data.agentProfiles);
   const jobCardPhotos = restoresPhotos ? decodePhotoRows(asArray(data.jobCardPhotos)) : [];
 
   // Restore replaces every table, so keep an undo point. If the snapshot fails we stop here:
@@ -417,6 +425,9 @@ export async function restoreBackup(
       }
       if (restoresPhotos) {
         await tx.jobCardPhoto.deleteMany({});
+      }
+      if (restoresAgents) {
+        await tx.agentProfile.deleteMany({});
       }
 
       const customers = asArray(data.customers);
@@ -480,6 +491,10 @@ export async function restoreBackup(
       }
       if (jobCardPhotos.length > 0) {
         await tx.jobCardPhoto.createMany({ data: jobCardPhotos });
+      }
+      const agentProfiles = asArray(data.agentProfiles);
+      if (agentProfiles.length > 0) {
+        await tx.agentProfile.createMany({ data: agentProfiles as never[] });
       }
     },
     { timeout: 120_000, maxWait: 10_000 }

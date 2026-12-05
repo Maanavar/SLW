@@ -42,6 +42,7 @@ describe.skipIf(!isDisposableDatabase)('backup service', () => {
     await db.systemSetting.deleteMany({});
     await db.tdsRemittance.deleteMany({});
     await db.jobCardPhoto.deleteMany({});
+    await db.agentProfile.deleteMany({});
   }
 
   beforeAll(async () => {
@@ -114,6 +115,7 @@ describe.skipIf(!isDisposableDatabase)('backup service', () => {
     await db.jobCardPhoto.create({
       data: { jobCardId: 'RT-1', mimeType: 'image/jpeg', data: Buffer.from([0xff, 0xd8, 0xff, 0x00, 0x10, 0x7f]) },
     });
+    await db.agentProfile.create({ data: { name: 'RT Agent', pan: 'ABCPE1234F', tdsSection: '194C' } });
     await db.customerFollowUp.create({ data: { customerId: customer.id, nextFollowUpDate: '2026-12-10' } });
     await db.monthLock.create({ data: { monthKey: '2026-10' } });
     await db.systemSetting.create({ data: { key: 'roundTrip', value: { ok: true } } });
@@ -126,10 +128,12 @@ describe.skipIf(!isDisposableDatabase)('backup service', () => {
     const before = await readData(original.fileName);
     expect(before.tdsRemittances).toHaveLength(1);
     expect(before.jobCardPhotos).toHaveLength(1);
+    expect(before.agentProfiles).toHaveLength(1);
 
     // Changes made after the backup that a restore must undo.
     await db.tdsRemittance.deleteMany({});
     await db.jobCardPhoto.deleteMany({});
+    await db.agentProfile.deleteMany({});
     await db.expense.create({
       data: { category: 'Fuel', description: 'Added later', amount: new Prisma.Decimal('10'), date: '2026-11-09' },
     });
@@ -146,6 +150,7 @@ describe.skipIf(!isDisposableDatabase)('backup service', () => {
     const safety = await readData(safetyBackup.fileName);
     expect(safety.expenses).toHaveLength(2);
     expect(safety.tdsRemittances).toHaveLength(0);
+    expect(safety.agentProfiles).toHaveLength(0);
     expect((await svc.listBackups()).find((b) => b.fileName === safetyBackup.fileName)?.triggeredBy).toBe(
       'pre-restore:tester'
     );
@@ -169,6 +174,7 @@ describe.skipIf(!isDisposableDatabase)('backup service', () => {
     legacy.meta.schemaVersion = 1;
     delete legacy.data.tdsRemittances;
     delete legacy.data.jobCardPhotos;
+    delete legacy.data.agentProfiles;
     const { writeFile } = await import('node:fs/promises');
     const legacyName = 'slw-backup-20200101T000000Z-manual.json';
     await writeFile(path.join(backupDir, legacyName), JSON.stringify(legacy), 'utf8');
@@ -176,5 +182,7 @@ describe.skipIf(!isDisposableDatabase)('backup service', () => {
     await svc.restoreBackup(legacyName, { triggeredBy: 'tester' });
 
     expect(await db.tdsRemittance.count()).toBe(1);
+    // An older file knows nothing of agent profiles, so the ones already entered survive.
+    expect(await db.agentProfile.count()).toBe(1);
   }, 60_000);
 });

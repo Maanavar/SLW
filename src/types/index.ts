@@ -273,6 +273,50 @@ export interface MonthLockRecord {
   updatedAt: string;
 }
 
+export type DeducteeType = 'individual' | 'huf' | 'company' | 'firm' | 'other';
+
+/** Tax identity of an external agent, matched to job cards by the agent's name. */
+export interface AgentProfile {
+  id: number;
+  name: string;
+  pan: string | null;
+  deducteeType: DeducteeType;
+  tdsSection: string | null;
+  notes: string | null;
+}
+
+export type TdsRegisterWarning = 'NO_PROFILE' | 'NO_PAN' | 'NO_SECTION' | 'BELOW_NO_PAN_RATE';
+
+export interface TdsRegisterRow {
+  jobId: number;
+  date: string;
+  agentName: string;
+  pan: string | null;
+  deducteeType: DeducteeType | null;
+  tdsSection: string | null;
+  /** Amount credited to the agent before tax: the job amount less SLW's commission. */
+  amountCredited: number;
+  tdsDeducted: number;
+  ratePercent: number;
+  warnings: TdsRegisterWarning[];
+}
+
+export interface TdsRegister {
+  from: string;
+  to: string;
+  rows: TdsRegisterRow[];
+  remittances: TdsRemittance[];
+  summary: {
+    rowCount: number;
+    totalCredited: number;
+    totalTds: number;
+    totalDeposited: number;
+    undeposited: number;
+    rowsMissingPan: number;
+    rowsMissingSection: number;
+  };
+}
+
 export interface MonthLockOverrideStatus {
   active: boolean;
   until: string | null;

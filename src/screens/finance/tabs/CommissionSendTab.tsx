@@ -3,6 +3,7 @@ import { formatCurrency } from '@/lib/currencyUtils';
 import type { CommissionMetrics } from '@/lib/financeUtils';
 import type { CommissionPayment, Job } from '@/types';
 import { TdsLiabilityPanel } from '../TdsLiabilityPanel';
+import { TdsRegisterPanel } from '../TdsRegisterPanel';
 import { nextSortState, sortMark, type SortOrder, type WorkerSortKey } from '../financeHelpers';
 
 interface WorkerRow {
@@ -195,6 +196,7 @@ export function CommissionSendTab({
       )}
 
       <TdsLiabilityPanel jobs={allJobs} />
+      <TdsRegisterPanel jobs={allJobs} />
 
       {commissionPayments.length > 0 && (
         <div className="fin-table-tile">

@@ -1258,6 +1258,44 @@
   flex-wrap: wrap;
 }
 
+.tds-head-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.tds-agents-head {
+  margin-top: 16px;
+}
+
+.tds-note {
+  margin: 10px 0 0;
+  font-size: 12.5px;
+  line-height: 1.5;
+  color: var(--text-muted);
+}
+
+.tds-cell-input {
+  padding: 5px 8px;
+  border: 1px solid var(--border);
+  border-radius: 5px;
+  background: var(--bg-elev);
+  color: var(--text);
+  font-size: 13px;
+  min-width: 110px;
+}
+
+.tds-cell-input--short {
+  min-width: 70px;
+  width: 80px;
+}
+
+.tds-cell-input:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: -1px;
+}
+
 .tds-warn {
   margin: 12px 0 0;
   padding: 9px 12px;

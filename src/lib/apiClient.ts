@@ -15,6 +15,8 @@
   RmpBillScanResult,
   Payment,
   TdsRemittance,
+  AgentProfile,
+  TdsRegister,
   WorkType,
 } from '@/types';
 import type { RmpHandler } from '@/constants/domain';
@@ -411,6 +413,13 @@ export const apiClient = {
   getRecentlyDeleted: () => request<DeletedItem[]>('/recently-deleted'),
   restoreDeleted: (logId: number) =>
     request<unknown>(`/recently-deleted/${logId}/restore`, { method: 'POST' }),
+  getTdsRegister: (from: string, to: string) =>
+    request<TdsRegister>(`/tds-remittances/register?from=${from}&to=${to}`),
+  getAgentProfiles: () => request<AgentProfile[]>('/agent-profiles'),
+  createAgentProfile: (payload: Partial<Omit<AgentProfile, 'id'>> & { name: string }) =>
+    request<AgentProfile>('/agent-profiles', { method: 'POST', body: JSON.stringify(payload) }),
+  updateAgentProfile: (id: number, payload: Partial<Omit<AgentProfile, 'id'>>) =>
+    request<AgentProfile>(`/agent-profiles/${id}`, { method: 'PUT', body: JSON.stringify(payload) }),
   getTdsRemittances: () => request<TdsRemittance[]>('/tds-remittances'),
   createTdsRemittance: (payload: Omit<TdsRemittance, 'id' | 'createdAt'>) =>
     request<TdsRemittance>('/tds-remittances', {

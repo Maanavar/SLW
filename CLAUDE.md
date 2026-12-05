@@ -76,7 +76,7 @@ The system is used by internal staff only (admin-role users). There is no public
       openapi/             ← OpenAPI 3 spec + Swagger UI route
 
     prisma/
-      schema.prisma        ← 13 Prisma models (see Database Models section)
+      schema.prisma        ← 15 Prisma models (see Database Models section)
 ```
 
 ---
@@ -119,7 +119,8 @@ All routes are mounted under `/api` and require `requireAuth` unless noted.
 | `expenses.ts`           | `/api/expenses`             | CRUD, recurring support                  |
 | `commissionWorkers.ts`  | `/api/commission-workers`   | CRUD for commission worker profiles      |
 | `commissionPayments.ts` | `/api/commission-payments`  | Payout recording; worker must exist and belong to the customer, `workerName` comes from the worker, any `jobIds` must be that worker's and not already paid. `paymentType: 'agent'` records cash paid to an agent (stored with `workerId`/`customerId` 0 + `agentName`); agent rows are never worker commission, so totals over payouts must skip them |
-| `tdsRemittances.ts`     | `/api/tds-remittances`      | TDS deposits against agent-work deductions |
+| `tdsRemittances.ts`     | `/api/tds-remittances`      | TDS deposits against agent-work deductions; `GET /register?from&to` is the per-return register (deductions joined to the agent master, plus the challans covering the period) |
+| `agentProfiles.ts`      | `/api/agent-profiles`       | Agent master: PAN, deductee type, TDS section, matched to job cards by name (trimmed, case-insensitive) |
 | `followups.ts`          | `/api/followups`            | Per-customer follow-up dates and notes   |
 | `monthLocks.ts`         | `/api/admin/month-locks`    | Lock/unlock accounting months            |
 | `logs.ts`               | `/api/logs`                 | Activity log read access                 |
@@ -151,6 +152,7 @@ CommissionWorker   id, customerId (FK), name, shareType, shareValue, isActive, i
 CommissionPayment  id, workerId, workerName, customerId, jobIds (JSON), amount, date,
                    paymentType ('worker'|'agent'), agentName
 TdsRemittance      id, amount, date, periodFrom, periodTo, challanNumber, bsrCode, challanSerialNo, notes
+AgentProfile       id, name (unique), pan, deducteeType, tdsSection, notes
 Expense            id, category, description, amount, date,
                    isRecurring, recurringDay, notes
 ActivityLog        id, actorUserId (FK), entityType, entityId, action, message,
@@ -299,6 +301,15 @@ government, and it sits in the bank looking exactly like profit until it is depo
 - `getUnremittedTdsMonths()` applies deposits oldest-month-first and flags anything past the
   statutory deadline (the 7th of the month after deduction).
 
+**TDS register** (`tdsRegisterService.ts`, `src/lib/tdsRegisterUtils.ts`, `TdsRegisterPanel`): one line
+per agent-work deduction with the agent's PAN and section, plus the challans for the period. The amount
+credited to the agent is `amount − agentCommissionAmount`. Challans belong to the return their
+*deduction period* falls in (March deducted, April deposited → January–March return), unlike the
+cash position above, which uses the deposit date. It is deliberately not a form layout: the quarterly
+non-salary return is Form 26Q up to FY 2025-26 and **Form 140 from 1 April 2026**, due 31 Jul / 31 Oct /
+31 Jan / 31 May. SLW exports CSV for the CA; it files nothing. The TDS section is a CA decision and has
+no default.
+
 Never treat TDS as income. `getJobNetValue` and `calculateRevenueMetrics.grossProfit`
 both exclude it, and `RevenueMetrics.agentTds` exists so the P&L still foots.
 
@@ -331,7 +342,8 @@ both exclude it, and `RevenueMetrics.agentTds` exists so the P&L still foots.
   when that customer has jobs or payments in a locked month (those two figures rewrite every
   historical balance). Bulk deletes are blocked while any locked-month rows exist.
 - The admin override (`POST /api/admin/month-locks/override`, up to 240 min, `reason` required) lifts
-  every lock for every user while it is on.
+  locks for every user while it is on. Pass `monthKeys` to lift only those months; omit it to lift all.
+  A bulk delete or customer balance edit needs the override to cover every locked month it would touch.
 - The `monthLocks.ts` route handles lock/unlock operations.
 
 ## Job rules enforced by the server (`domain/jobRules.ts`, `services/jobService.ts`)
