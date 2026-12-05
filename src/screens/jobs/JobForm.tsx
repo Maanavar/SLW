@@ -19,13 +19,22 @@ import { StatusBadge } from '@/components/ui/Badge';
 import { ToggleSwitch } from '@/components/ui/ToggleSwitch';
 import { JobCardDetailsModal } from '@/components/job-card/JobCardDetailsModal';
 import { JobLine, type JobLineState } from './JobLine';
+import {
+  buildScanNote,
+  generateJobCardId,
+  isJobLineComplete,
+  isPristineJobLine,
+  sortJobCards,
+  summarizeJobCards,
+  type SubmittedSortKey,
+} from './jobFormUtils';
 import { formatCurrency } from '@/lib/currencyUtils';
 import { getLocalDateString } from '@/lib/dateUtils';
 import { describeBillNoJump } from '@/lib/billNoUtils';
 import { groupJobsByCard } from '@/lib/reportUtils';
+import { buildCollectionRecords } from '@/lib/customerBalanceUtils';
 import {
   getJobCardPaymentSummary,
-  getJobPaidAmount,
   getPaymentStatusFromAmounts,
   isDcApplicableCustomer,
   isCommissionApplicableCustomer,
@@ -39,22 +48,6 @@ import {
 import type { CommissionWorker, Customer, Job, RmpBillScanField, RmpBillScanResult } from '@/types';
 import { RMP_HANDLERS, type RmpHandler, workerMatchesRmpHandler } from '@/constants/domain';
 import './JobForm.css';
-
-function generateJobCardId(jobDate: string, existingJobs: Job[]) {
-  const [, month = '', day = ''] = jobDate.split('-');
-  const prefix = `${day}${month}`;
-  let maxSerial = 0;
-
-  existingJobs.forEach((job) => {
-    const id = job.jobCardId || '';
-    const match = id.match(new RegExp(`^${prefix}(\\d{3})$`));
-    if (match) {
-      maxSerial = Math.max(maxSerial, Number(match[1]));
-    }
-  });
-
-  return `${prefix}${String(maxSerial + 1).padStart(3, '0')}`;
-}
 
 function isWagenAutosCustomer(customer?: Customer | null) {
   return Boolean(customer && isWagenAutosCustomerLabel(customer.name, customer.shortCode));
@@ -85,14 +78,6 @@ function formatCustomerLabel(customer: Customer) {
   return customer.name;
 }
 
-type SubmittedSortKey = 'card' | 'customer' | 'lines' | 'finalBill' | 'commission' | 'paid' | 'status';
-
-const paymentStatusOrder: Record<'Paid' | 'Pending' | 'Partially Paid', number> = {
-  Pending: 0,
-  'Partially Paid': 1,
-  Paid: 2,
-};
-
 function createEmptyJobLine(): JobLineState {
   return {
     id: `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
@@ -102,22 +87,6 @@ function createEmptyJobLine(): JobLineState {
     commission: '',
     commissionWorker: null,
   };
-}
-
-function isJobLineComplete(line: JobLineState) {
-  return Boolean(line.workType) && line.quantity > 0 && (parseFloat(line.amount) || 0) > 0;
-}
-
-function isPristineJobLine(line: JobLineState) {
-  const commissionRaw = (line.commission || '').trim();
-  const commissionValue = commissionRaw === '' ? 0 : parseFloat(commissionRaw) || 0;
-  return (
-    !line.workType &&
-    line.quantity === 1 &&
-    (line.amount || '').trim() === '' &&
-    commissionValue === 0 &&
-    !line.commissionWorker
-  );
 }
 
 const SCAN_FIELD_LABELS: Record<RmpBillScanField, string> = {
@@ -130,15 +99,8 @@ const SCAN_FIELD_LABELS: Record<RmpBillScanField, string> = {
   handler: 'Handler',
 };
 
-function buildScanNote(scan: RmpBillScanResult | null): string {
-  if (!scan) return '';
-  return [scan.vehicleModel && `Model: ${scan.vehicleModel}`, scan.roNo && `RO: ${scan.roNo}`]
-    .filter(Boolean)
-    .join(' · ');
-}
-
 export function JobForm() {
-  const { getCustomer, jobs: rawJobs, addJobsBulk, updateJob, deleteJob, getCommissionWorkersForCustomer, addCustomer, addWorkType } = useDataStore();
+  const { getCustomer, jobs: rawJobs, payments, addJobsBulk, updateJob, deleteJob, getCommissionWorkersForCustomer, addCustomer, addWorkType } = useDataStore();
   const jobs = useResolvedJobs();
   const { getCardExcess, planCardCollection, syncCardExcess, removeCardExcess } =
     useCardCollection();
@@ -453,49 +415,10 @@ export function JobForm() {
     () => todayJobCards.find((group) => group.key === selectedCardKey) || null,
     [todayJobCards, selectedCardKey]
   );
-  const sortedTodayJobCards = useMemo(() => {
-    const collator = new Intl.Collator('en-IN', { sensitivity: 'base' });
-    const direction = submittedSort.order === 'asc' ? 1 : -1;
-    return [...todayJobCards].sort((a, b) => {
-      if (submittedSort.key === 'card') {
-        const aCard = a.primary.jobCardId || `LEGACY-${a.primary.id}`;
-        const bCard = b.primary.jobCardId || `LEGACY-${b.primary.id}`;
-        return collator.compare(aCard, bCard) * direction;
-      }
-
-      if (submittedSort.key === 'customer') {
-        const aName = getCustomer(a.primary.customerId)?.name || 'Unknown';
-        const bName = getCustomer(b.primary.customerId)?.name || 'Unknown';
-        return collator.compare(aName, bName) * direction;
-      }
-
-      if (submittedSort.key === 'lines') {
-        return (a.jobs.length - b.jobs.length) * direction;
-      }
-
-      if (submittedSort.key === 'finalBill') {
-        const aBill = getJobCardPaymentSummary(a.jobs).finalBill;
-        const bBill = getJobCardPaymentSummary(b.jobs).finalBill;
-        return (aBill - bBill) * direction;
-      }
-
-      if (submittedSort.key === 'commission') {
-        const aComm = a.jobs.reduce((sum, job) => sum + (Number(job.commissionAmount) || 0), 0);
-        const bComm = b.jobs.reduce((sum, job) => sum + (Number(job.commissionAmount) || 0), 0);
-        return (aComm - bComm) * direction;
-      }
-
-      if (submittedSort.key === 'paid') {
-        const aPaid = getJobCardPaymentSummary(a.jobs).paid;
-        const bPaid = getJobCardPaymentSummary(b.jobs).paid;
-        return (aPaid - bPaid) * direction;
-      }
-
-      const aStatus = getJobCardPaymentSummary(a.jobs).status;
-      const bStatus = getJobCardPaymentSummary(b.jobs).status;
-      return (paymentStatusOrder[aStatus] - paymentStatusOrder[bStatus]) * direction;
-    });
-  }, [todayJobCards, submittedSort, getCustomer]);
+  const sortedTodayJobCards = useMemo(
+    () => sortJobCards(todayJobCards, submittedSort, (id) => getCustomer(id)?.name),
+    [todayJobCards, submittedSort, getCustomer]
+  );
   const toggleSubmittedSort = (key: SubmittedSortKey) => {
     setSubmittedSort((prev) =>
       prev.key === key
@@ -507,43 +430,10 @@ export function JobForm() {
     if (submittedSort.key !== key) return '↕';
     return submittedSort.order === 'asc' ? '↑' : '↓';
   };
-  const jobCardsMetrics = useMemo(() => {
-    let totalFinal = 0;
-    let totalPaid = 0;
-    let totalPending = 0;
-    let byCash = 0;
-    let byBank = 0;
-    let byUPI = 0;
-    let byCheque = 0;
-
-    todayJobCards.forEach((group) => {
-      const payment = getJobCardPaymentSummary(group.jobs);
-      totalFinal += payment.finalBill;
-      totalPaid += payment.paid;
-      totalPending += payment.pending;
-
-      group.jobs.forEach((job) => {
-        const paid = getJobPaidAmount(job);
-        if (paid > 0) {
-          if (job.paymentMode === 'Cash') byCash += paid;
-          else if (job.paymentMode === 'Bank') byBank += paid;
-          else if (job.paymentMode === 'UPI') byUPI += paid;
-          else if (job.paymentMode === 'Cheque') byCheque += paid;
-        }
-      });
-    });
-
-    return {
-      count: todayJobCards.length,
-      totalFinal,
-      totalPaid,
-      totalPending,
-      byCash,
-      byBank,
-      byUPI,
-      byCheque,
-    };
-  }, [todayJobCards]);
+  const jobCardsMetrics = useMemo(
+    () => summarizeJobCards(todayJobCards, buildCollectionRecords(rawJobs, payments)),
+    [todayJobCards, rawJobs, payments]
+  );
   const emptyCardsMessage =
     cardViewMode === 'today'
       ? 'No JobCards created today.'

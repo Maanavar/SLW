@@ -18,12 +18,6 @@ import {
   isWwCustomer,
 } from '@/constants/customers';
 import {
-  getJobCardPaymentSummary,
-  getJobWorkerCommissionExpense,
-  groupJobsByCard,
-  isAgentWorkJob,
-} from '@/lib/jobUtils';
-import {
   getDateRangeWithOffset,
   getOffsetPeriodLabel,
   nextSortState,
@@ -32,7 +26,18 @@ import {
   type PeriodType,
   type SortOrder,
 } from '@/screens/finance/financeHelpers';
-import type { Job, Payment } from '@/types';
+import {
+  buildSettlementRows,
+  filterSettlementRows,
+  getJobDateRange,
+  sortSettlementRows,
+  summarizeSettlementRows,
+  sumMoney,
+  toMoney,
+  type SettlementRow,
+  type SettlementSortKey,
+} from './settlementUtils';
+import type { Payment } from '@/types';
 import { RMP_HANDLERS, type RmpHandler } from '@/constants/domain';
 import './PaymentSettlementScreen.css';
 import '../FinanceReports.css';
@@ -40,60 +45,13 @@ import '../FinanceReports.css';
 type WorkFlowFilter = 'all' | 'slw_work' | 'agent_work';
 type HandlerFilter = 'all' | Lowercase<RmpHandler>;
 
-type SettlementSortKey =
-  | 'date'
-  | 'customer'
-  | 'card'
-  | 'billNo'
-  | 'dcNo'
-  | 'vehicleNo'
-  | 'work'
-  | 'flow'
-  | 'handler'
-  | 'amount'
-  | 'commission'
-  | 'finalBill'
-  | 'paid'
-  | 'pending'
-  | 'status';
-
 interface CustomerOption {
   id: number;
   name: string;
   shortCode: string;
 }
 
-interface SettlementRow {
-  key: string;
-  jobs: Job[];
-  customerId: number;
-  customerName: string;
-  customerCode: string;
-  date: string;
-  cardId: string;
-  billNo: string;
-  dcNo: string;
-  vehicleNo: string;
-  workSummary: string;
-  lineCount: number;
-  flowType: 'slw_work' | 'agent_work';
-  handler: string;
-  handlerTokens: string[];
-  amount: number;
-  commission: number;
-  finalBill: number;
-  paid: number;
-  pending: number;
-  status: 'Paid' | 'Pending' | 'Partially Paid';
-  agentCommissionIncome: number;
-  agentSettlementPending: number;
-}
-
 const ALL_CUSTOMERS: CustomerOption = { id: 0, name: 'Select customer', shortCode: '' };
-
-function normalizeText(value: string | null | undefined): string {
-  return (value || '').trim().toLowerCase();
-}
 
 function formatDateCell(dateStr: string): string {
   return new Date(`${dateStr}T00:00:00`).toLocaleDateString('en-IN', {
@@ -103,49 +61,12 @@ function formatDateCell(dateStr: string): string {
   });
 }
 
-function uniqueJoin(values: string[]): string {
-  return [...new Set(values.map((value) => value.trim()).filter(Boolean))].join(' / ');
-}
-
-function rowSearchText(row: SettlementRow): string {
-  return [
-    row.cardId,
-    row.customerName,
-    row.customerCode,
-    row.billNo,
-    row.dcNo,
-    row.vehicleNo,
-    row.workSummary,
-    row.handler,
-    row.flowType,
-  ]
-    .join(' ')
-    .toLowerCase();
-}
-
 const PAYMENT_MODE_MAP: Record<Exclude<PaymentModeInput, 'mixed'>, Payment['paymentMode']> = {
   cash: 'Cash',
   upi: 'UPI',
   bank: 'Bank',
   cheque: 'Cheque',
 };
-
-function toMoney(value: string): number {
-  return Math.round(((parseFloat(value) || 0) + Number.EPSILON) * 100) / 100;
-}
-
-function sumMoney(values: number[]): number {
-  return Math.round((values.reduce((sum, value) => sum + value, 0) + Number.EPSILON) * 100) / 100;
-}
-
-function getJobDateRange(jobs: Job[]): { from: string; to: string } {
-  const dates = jobs.map((job) => job.date).filter(Boolean).sort();
-  const fallback = getLocalDateString(new Date());
-  return {
-    from: dates[0] || fallback,
-    to: dates[dates.length - 1] || fallback,
-  };
-}
 
 export function PaymentSettlementScreen() {
   const { payments, getCustomer, addPayment, ensureRangeLoaded } = useDataStore();
@@ -226,178 +147,36 @@ export function PaymentSettlementScreen() {
   const summaryColSpan = showExtendedColumns ? 5 : 2;
   const showFlowFilter = hasCustomerSelection && (isRmpCustomer(selectedCustomer.shortCode, selectedCustomer.name) || isWwCustomer(selectedCustomer.shortCode, selectedCustomer.name));
   const showHandlerFilter = hasCustomerSelection && isRmpCustomer(selectedCustomer.shortCode, selectedCustomer.name);
-  const rows = useMemo<SettlementRow[]>(() => {
-    const scopedJobs = dateRange
-      ? jobs.filter((job) => job.date >= dateRange.from && job.date <= dateRange.to)
-      : jobs;
+  const rows = useMemo<SettlementRow[]>(
+    () => buildSettlementRows(jobs, dateRange ?? null, getCustomer),
+    [dateRange, jobs, getCustomer]
+  );
 
-    return groupJobsByCard(scopedJobs).map((group) => {
-      const customer = getCustomer(group.primary.customerId);
-      const summary = getJobCardPaymentSummary(group.jobs);
-      const amount = group.jobs.reduce((sum, job) => sum + (Number(job.amount) || 0), 0);
-      const commission = group.jobs.reduce((sum, job) => sum + getJobWorkerCommissionExpense(job), 0);
-      const flowType = group.jobs.every((job) => isAgentWorkJob(job)) ? 'agent_work' : 'slw_work';
-      const handlerTokens = [
-        ...new Set(
-          group.jobs
-            .map((job) => normalizeText(job.rmpHandler || ''))
-            .filter(Boolean)
-        ),
-      ];
-      const handler = handlerTokens
-        .map((token) => RMP_HANDLERS.find((name) => name.toLowerCase() === token) ?? token)
-        .join(' / ') || '-';
-      const billNo = uniqueJoin(group.jobs.map((job) => job.billNo || ''));
-      const dcNo = uniqueJoin(group.jobs.map((job) => job.dcNo || ''));
-      const vehicleNo = uniqueJoin(group.jobs.map((job) => job.vehicleNo || ''));
-      const workSummary = group.jobs
-        .map((job) => `${job.workTypeName}${job.workName ? ` - ${job.workName}` : ''}`)
-        .slice(0, 2)
-        .join(', ');
-      const agentCommissionIncome = group.jobs.reduce(
-        (sum, job) => sum + (isAgentWorkJob(job) ? (Number(job.agentCommissionAmount) || 0) : 0),
-        0
-      );
-      const agentSettlementPending = group.jobs.reduce((sum, job) => {
-        if (!isAgentWorkJob(job)) return sum;
-        return (
-          sum +
-          Math.max(
-            0,
-            (Number(job.amount) || 0) -
-              (Number(job.agentCommissionAmount) || 0) -
-              (Number(job.agentTdsAmount) || 0) -
-              (Number(job.agentSettlementPaidAmount) || 0)
-          )
-        );
-      }, 0);
+  const visibleRows = useMemo(
+    () =>
+      hasCustomerSelection
+        ? filterSettlementRows(rows, {
+            customerId: selectedCustomerId,
+            flow: showFlowFilter ? flowFilter : 'all',
+            handler: showHandlerFilter ? handlerFilter : 'all',
+            search: searchText,
+          })
+        : [],
+    [
+      rows,
+      selectedCustomerId,
+      hasCustomerSelection,
+      flowFilter,
+      handlerFilter,
+      searchText,
+      showFlowFilter,
+      showHandlerFilter,
+    ]
+  );
 
-      return {
-        key: group.key,
-        jobs: group.jobs,
-        customerId: group.primary.customerId,
-        customerName: customer?.name || 'Unknown',
-        customerCode: customer?.shortCode || '',
-        date: group.primary.date,
-        cardId: group.primary.jobCardId || `LEGACY-${group.primary.id}`,
-        billNo,
-        dcNo,
-        vehicleNo,
-        workSummary,
-        lineCount: group.lineCount,
-        flowType,
-        handler,
-        handlerTokens,
-        amount,
-        commission,
-        finalBill: summary.finalBill,
-        paid: summary.paid,
-        pending: summary.pending,
-        status: summary.status,
-        agentCommissionIncome,
-        agentSettlementPending,
-      };
-    });
-  }, [dateRange, jobs, getCustomer]);
+  const sortedRows = useMemo(() => sortSettlementRows(visibleRows, tableSort), [visibleRows, tableSort]);
 
-  const visibleRows = useMemo(() => {
-    if (!hasCustomerSelection) return [];
-
-    const q = searchText.trim().toLowerCase();
-    return rows
-      .filter((row) => row.customerId === selectedCustomerId)
-      .filter((row) => {
-        if (!showFlowFilter || flowFilter === 'all') return true;
-        return row.flowType === flowFilter;
-      })
-      .filter((row) => {
-        if (!showHandlerFilter || handlerFilter === 'all') return true;
-        return row.handlerTokens.includes(handlerFilter);
-      })
-      .filter((row) => {
-        if (!q) return true;
-        return rowSearchText(row).includes(q);
-      });
-  }, [
-    rows,
-    selectedCustomerId,
-    hasCustomerSelection,
-    flowFilter,
-    handlerFilter,
-    searchText,
-    showFlowFilter,
-    showHandlerFilter,
-  ]);
-
-  const sortedRows = useMemo(() => {
-    if (!tableSort) return visibleRows;
-    const collator = new Intl.Collator('en-IN', { sensitivity: 'base', numeric: true });
-    const direction = tableSort.order === 'asc' ? 1 : -1;
-    return [...visibleRows].sort((a, b) => {
-      switch (tableSort.key) {
-        case 'date':
-          return a.date.localeCompare(b.date) * direction;
-        case 'customer':
-          return collator.compare(a.customerName, b.customerName) * direction;
-        case 'card':
-          return collator.compare(a.cardId, b.cardId) * direction;
-        case 'billNo':
-          return collator.compare(a.billNo, b.billNo) * direction;
-        case 'dcNo':
-          return collator.compare(a.dcNo, b.dcNo) * direction;
-        case 'vehicleNo':
-          return collator.compare(a.vehicleNo, b.vehicleNo) * direction;
-        case 'work':
-          return collator.compare(a.workSummary, b.workSummary) * direction;
-        case 'flow':
-          return collator.compare(a.flowType, b.flowType) * direction;
-        case 'handler':
-          return collator.compare(a.handler, b.handler) * direction;
-        case 'amount':
-          return (a.amount - b.amount) * direction;
-        case 'commission':
-          return (a.commission - b.commission) * direction;
-        case 'finalBill':
-          return (a.finalBill - b.finalBill) * direction;
-        case 'paid':
-          return (a.paid - b.paid) * direction;
-        case 'pending':
-          return (a.pending - b.pending) * direction;
-        case 'status': {
-          const rank: Record<SettlementRow['status'], number> = { Pending: 0, 'Partially Paid': 1, Paid: 2 };
-          return (rank[a.status] - rank[b.status]) * direction;
-        }
-        default:
-          return 0;
-      }
-    });
-  }, [visibleRows, tableSort]);
-
-  const totals = useMemo(() => {
-    return sortedRows.reduce(
-      (acc, row) => {
-        acc.cards += 1;
-        acc.amount += row.amount;
-        acc.commission += row.commission;
-        acc.finalBill += row.finalBill;
-        acc.paid += row.paid;
-        acc.pending += row.pending;
-        acc.agentCommissionIncome += row.agentCommissionIncome;
-        acc.agentSettlementPending += row.agentSettlementPending;
-        return acc;
-      },
-      {
-        cards: 0,
-        amount: 0,
-        commission: 0,
-        finalBill: 0,
-        paid: 0,
-        pending: 0,
-        agentCommissionIncome: 0,
-        agentSettlementPending: 0,
-      }
-    );
-  }, [sortedRows]);
+  const totals = useMemo(() => summarizeSettlementRows(sortedRows), [sortedRows]);
 
   const periodLabel = useMemo(() => {
     if (period === 'all') return 'All time';

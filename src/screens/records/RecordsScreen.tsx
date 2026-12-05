@@ -10,18 +10,29 @@ import { JobCardDetailsModal } from '@/components/job-card/JobCardDetailsModal';
 import { JobCardEditOverlay } from '@/components/job-card/JobCardEditOverlay';
 import { formatCurrency } from '@/lib/currencyUtils';
 import { getJobsInRange, groupJobsByCard } from '@/lib/reportUtils';
+import {
+  buildRecordRow,
+  buildRecordsSummary,
+  computeDateRange,
+  computeOffsetPeriod,
+  filterRecordJobs,
+  getRecordTrend,
+  shiftDate,
+  splitAgentWork,
+  summarizePreviousPeriod,
+  type PeriodMode,
+  type RecordRow,
+} from '@/lib/recordsUtils';
 import { buildCollectionRecords } from '@/lib/customerBalanceUtils';
 import { splitCollectionsByMode } from '@/lib/financeUtils';
 import {
-  getJobAgentCommissionIncome,
   getJobCardPaymentSummary,
-  getJobFinalBillValue,
   getJobWorkerCommissionExpense,
   isAgentWorkJob,
 } from '@/lib/jobUtils';
 import type { PaymentBreakdown } from '@/components/ui/StatCard';
 import { StatusBadge } from '@/components/ui/Badge';
-import { getLocalDateString, getTenDayRange } from '@/lib/dateUtils';
+import { getLocalDateString } from '@/lib/dateUtils';
 import { SearchableSelect } from '@/components/ui/SearchableSelect';
 import {
   isMahalingamCustomerLabel,
@@ -33,16 +44,6 @@ import './RecordsScreen.css';
 
 // -- Types -------------------------------------------------------------------
 
-type PeriodMode =
-  | 'day'
-  | 'week'
-  | 'tenday'
-  | 'month'
-  | 'quarter'
-  | 'halfyear'
-  | 'year'
-  | 'all'
-  | 'range';
 type PaymentFilter = 'all' | 'paid' | 'unpaid';
 type ViewMode = 'cards' | 'table';
 type RecordCustomerOption = {
@@ -50,24 +51,6 @@ type RecordCustomerOption = {
   name: string;
   shortCode?: string;
 };
-
-interface RecordRow {
-  id: string;
-  date: string;
-  jobCardId: string;
-  billNo?: string;
-  dcNo?: string;
-  customerName: string;
-  customerType: string;
-  lineCount: number;
-  workSummary: string;
-  finalBill: number;
-  commission: number;
-  ourNet: number;
-  paid: number;
-  pending: number;
-  paymentStatus: 'Paid' | 'Pending' | 'Partially Paid';
-}
 
 type RecordTableSortKey =
   | 'date'
@@ -83,25 +66,6 @@ type RecordTableSortKey =
   | 'paid'
   | 'pending'
   | 'status';
-
-function getRecordTrend(
-  current: number,
-  prev: number,
-  higherIsBetter: boolean
-): { arrow: string; pct: string; cls: string } | null {
-  if (prev === 0 && current === 0) return null;
-  if (prev === 0)
-    return { arrow: '\u2191', pct: 'new', cls: higherIsBetter ? 'rec-trend-pos' : 'rec-trend-neg' };
-  const pct = ((current - prev) / prev) * 100;
-  if (Math.abs(pct) < 3)
-    return { arrow: '\u2192', pct: `${Math.abs(pct).toFixed(0)}%`, cls: 'rec-trend-neu' };
-  const isUp = pct > 0;
-  return {
-    arrow: isUp ? '\u2191' : '\u2193',
-    pct: `${Math.abs(pct).toFixed(0)}%`,
-    cls: isUp === higherIsBetter ? 'rec-trend-pos' : 'rec-trend-neg',
-  };
-}
 
 function RecTrendBadge({
   current,
@@ -252,13 +216,6 @@ const PERIOD_TABS: { mode: PeriodMode; label: string }[] = [
 
 // ----------------------------------------------------------------------------
 
-function shiftDate(value: string, days: number): string {
-  const [year, month, day] = value.split('-').map(Number);
-  const d = new Date(year, month - 1, day);
-  d.setDate(d.getDate() + days);
-  return getLocalDateString(d);
-}
-
 function formatDayLabel(dateStr: string): string {
   const [year, month, day] = dateStr.split('-').map(Number);
   return new Date(year, month - 1, day).toLocaleDateString('en-IN', {
@@ -267,11 +224,6 @@ function formatDayLabel(dateStr: string): string {
     month: 'long',
     year: 'numeric',
   });
-}
-
-function formatShortDate(dateStr: string): string {
-  const d = new Date(`${dateStr}T00:00:00`);
-  return d.toLocaleDateString('en-IN', { day: 'numeric', month: 'short' });
 }
 
 function formatCardDate(dateStr: string): string {
@@ -299,95 +251,6 @@ function formatReportDateCell(dateValue: unknown): string {
   const parsed = new Date(year, month - 1, day);
   if (Number.isNaN(parsed.getTime())) return trimmed;
   return parsed.toLocaleDateString('en-IN', { month: 'short', day: '2-digit' });
-}
-
-function computeOffsetPeriod(
-  mode: Exclude<PeriodMode, 'day' | 'all' | 'range'>,
-  offset: number
-): { from: string; to: string; label: string } {
-  const now = new Date();
-  const todayStr = getLocalDateString(now);
-
-  if (mode === 'tenday') {
-    const range = getTenDayRange(now, offset, true);
-    const label = `${formatShortDate(range.from)} - ${formatShortDate(range.to)}`;
-    return { from: range.from, to: range.to, label };
-  }
-
-  if (mode === 'week') {
-    const dow = now.getDay();
-    const daysToMon = (dow + 6) % 7;
-    const wStart = new Date(
-      now.getFullYear(),
-      now.getMonth(),
-      now.getDate() - daysToMon + offset * 7
-    );
-    const wEnd = new Date(wStart.getFullYear(), wStart.getMonth(), wStart.getDate() + 6);
-    const from = getLocalDateString(wStart);
-    const to = getLocalDateString(wEnd) > todayStr ? todayStr : getLocalDateString(wEnd);
-    const label = `${formatShortDate(from)} - ${formatShortDate(to)}`;
-    return { from, to, label };
-  }
-
-  if (mode === 'month') {
-    const d = new Date(now.getFullYear(), now.getMonth() + offset, 1);
-    const mStart = new Date(d.getFullYear(), d.getMonth(), 1);
-    const mEnd = new Date(d.getFullYear(), d.getMonth() + 1, 0);
-    const from = getLocalDateString(mStart);
-    const to = getLocalDateString(mEnd) > todayStr ? todayStr : getLocalDateString(mEnd);
-    const label = mStart.toLocaleDateString('en-IN', { month: 'long', year: 'numeric' });
-    return { from, to, label };
-  }
-
-  if (mode === 'quarter') {
-    const curQ = Math.floor(now.getMonth() / 3);
-    const totalQ = curQ + offset;
-    const yearOff = totalQ < 0 ? Math.floor(totalQ / 4) : Math.floor(totalQ / 4);
-    const q = ((totalQ % 4) + 4) % 4;
-    const yr = now.getFullYear() + yearOff;
-    const qStart = new Date(yr, q * 3, 1);
-    const qEnd = new Date(yr, q * 3 + 3, 0);
-    const from = getLocalDateString(qStart);
-    const to = getLocalDateString(qEnd) > todayStr ? todayStr : getLocalDateString(qEnd);
-    const label = `Q${q + 1} ${yr}`;
-    return { from, to, label };
-  }
-
-  if (mode === 'halfyear') {
-    const curH = Math.floor(now.getMonth() / 6);
-    const totalH = curH + offset;
-    const yearOff = totalH < 0 ? Math.floor(totalH / 2) : Math.floor(totalH / 2);
-    const h = ((totalH % 2) + 2) % 2;
-    const yr = now.getFullYear() + yearOff;
-    const hStart = new Date(yr, h * 6, 1);
-    const hEnd = new Date(yr, h * 6 + 6, 0);
-    const from = getLocalDateString(hStart);
-    const to = getLocalDateString(hEnd) > todayStr ? todayStr : getLocalDateString(hEnd);
-    const label = `H${h + 1} ${yr}`;
-    return { from, to, label };
-  }
-
-  // year
-  const yr = now.getFullYear() + offset;
-  const yStart = new Date(yr, 0, 1);
-  const yEnd = new Date(yr, 11, 31);
-  const from = getLocalDateString(yStart);
-  const to = getLocalDateString(yEnd) > todayStr ? todayStr : getLocalDateString(yEnd);
-  return { from, to, label: String(yr) };
-}
-
-function computeDateRange(
-  mode: PeriodMode,
-  selectedDate: string,
-  rangeFrom: string,
-  rangeTo: string,
-  offset: number
-): { from?: string; to?: string } {
-  if (mode === 'day') return { from: selectedDate, to: selectedDate };
-  if (mode === 'all') return { from: undefined, to: undefined };
-  if (mode === 'range') return { from: rangeFrom || undefined, to: rangeTo || undefined };
-  const { from, to } = computeOffsetPeriod(mode, offset);
-  return { from, to };
 }
 
 function downloadText(name: string, content: string, mime: string) {
@@ -628,29 +491,24 @@ export function RecordsScreen() {
     [jobs, rangeStart, rangeEnd]
   );
 
-  const jobsForCustomer = useMemo(() => {
-    let filtered = selectedCustomerId
-      ? jobsInRange.filter((j) => j.customerId === selectedCustomerId)
-      : jobsInRange;
-    if (isRmpSelected && rmpHandlerFilter) {
-      filtered = filtered.filter((j) => j.rmpHandler === rmpHandlerFilter);
-    }
-    if (showFlowFilter && jobFlowFilter !== 'all') {
-      filtered = filtered.filter((j) => (j.jobFlowType || 'slw_work') === jobFlowFilter);
-    }
-    if (showFlowFilter && jobFlowFilter === 'agent_work' && agentWorkNameFilter) {
-      filtered = filtered.filter((j) => (j.workTypeName || '').trim() === agentWorkNameFilter);
-    }
-    return filtered;
-  }, [
-    jobsInRange,
-    selectedCustomerId,
-    isRmpSelected,
-    rmpHandlerFilter,
-    showFlowFilter,
-    jobFlowFilter,
-    agentWorkNameFilter,
-  ]);
+  const jobsForCustomer = useMemo(
+    () =>
+      filterRecordJobs(jobsInRange, {
+        customerId: selectedCustomerId,
+        rmpHandler: isRmpSelected ? rmpHandlerFilter : null,
+        flow: showFlowFilter ? jobFlowFilter : 'all',
+        agentWorkName: agentWorkNameFilter,
+      }),
+    [
+      jobsInRange,
+      selectedCustomerId,
+      isRmpSelected,
+      rmpHandlerFilter,
+      showFlowFilter,
+      jobFlowFilter,
+      agentWorkNameFilter,
+    ]
+  );
 
   const agentWorkNameOptions = useMemo(() => {
     if (!showFlowFilter || jobFlowFilter !== 'agent_work') return [];
@@ -705,104 +563,14 @@ export function RecordsScreen() {
   );
 
   const rows: RecordRow[] = useMemo(
-    () =>
-      groupedJobs.map((group) => {
-        const customer = getCustomer(group.primary.customerId);
-        const customerName = customer?.name || 'Unknown';
-        const customerType = customer?.type || '';
-        const payment = getJobCardPaymentSummary(group.jobs);
-        const commission = group.jobs.reduce((s, j) => s + getJobWorkerCommissionExpense(j), 0);
-        const workSummary = [...new Set(group.jobs.map((j) => j.workTypeName))].join(', ');
-        const dcNumbers = [
-          ...new Set(group.jobs.map((j) => (j.dcNo || '').trim()).filter(Boolean)),
-        ];
-        return {
-          id: group.key,
-          date: group.primary.date,
-          jobCardId: group.primary.jobCardId || `LEGACY-${group.primary.id}`,
-          billNo: group.primary.billNo || undefined,
-          dcNo: dcNumbers.join(', ') || undefined,
-          customerName,
-          customerType,
-          lineCount: group.lineCount,
-          workSummary,
-          finalBill: payment.finalBill,
-          commission,
-          ourNet: payment.net,
-          paid: payment.paid,
-          pending: payment.pending,
-          paymentStatus: payment.status,
-        };
-      }),
+    () => groupedJobs.map((group) => buildRecordRow(group, getCustomer(group.primary.customerId))),
     [groupedJobs, getCustomer]
   );
 
-  const summary = useMemo(() => {
-    const totalCards = rows.length;
-    const totalBill = rows.reduce((s, r) => s + r.finalBill, 0);
-    const totalNet = rows.reduce((s, r) => s + r.ourNet, 0);
-    const totalPaid = rows.reduce((s, r) => s + r.paid, 0);
-    const totalPending = rows.reduce((s, r) => s + r.pending, 0);
-    const totalCommission = rows.reduce((s, r) => s + r.commission, 0);
-    const totalAgentWorkRevenue = groupedJobs.reduce((sum, group) => {
-      return (
-        sum +
-        group.jobs.reduce((jobSum, job) => {
-          return isAgentWorkJob(job) ? jobSum + getJobFinalBillValue(job) : jobSum;
-        }, 0)
-      );
-    }, 0);
-    const totalAgentCommissionReceived = groupedJobs.reduce((sum, group) => {
-      return (
-        sum +
-        group.jobs.reduce((jobSum, job) => {
-          return jobSum + getJobAgentCommissionIncome(job);
-        }, 0)
-      );
-    }, 0);
-    const grossProfit =
-      totalBill - totalCommission - totalAgentWorkRevenue + totalAgentCommissionReceived;
-    const uniqueDates = new Set(groupedJobs.flatMap((g) => g.jobs.map((j) => j.date)));
-    const workDays = uniqueDates.size;
-    const avgPerDay = workDays > 0 ? totalNet / workDays : 0;
-    // Count paid job cards (cards with at least partial payment)
-    const paidCards = rows.filter(
-      (r) => r.paymentStatus === 'Paid' || r.paymentStatus === 'Partially Paid'
-    ).length;
-    return {
-      totalCards,
-      totalBill,
-      totalNet,
-      totalPaid,
-      totalPending,
-      totalCommission,
-      totalAgentWorkRevenue,
-      totalAgentCommissionReceived,
-      grossProfit,
-      workDays,
-      avgPerDay,
-      paidCards,
-    };
-  }, [rows, groupedJobs]);
+  const summary = useMemo(() => buildRecordsSummary(rows, groupedJobs), [rows, groupedJobs]);
   const totalReceived = summary.totalPaid;
 
-  const ramaniRevenueCommission = useMemo(
-    () =>
-      groupedJobs.reduce(
-        (acc, group) => {
-          group.jobs.forEach((job) => {
-            if (isAgentWorkJob(job)) {
-              acc.agentCommissionReceivable += getJobAgentCommissionIncome(job);
-              return;
-            }
-            acc.slwWorkRevenue += getJobFinalBillValue(job);
-          });
-          return acc;
-        },
-        { slwWorkRevenue: 0, agentCommissionReceivable: 0 }
-      ),
-    [groupedJobs]
-  );
+  const ramaniRevenueCommission = useMemo(() => splitAgentWork(groupedJobs), [groupedJobs]);
 
   const prevSummary = useMemo(() => {
     if (periodMode === 'all' || periodMode === 'range') return null;
@@ -817,59 +585,18 @@ export function RecordsScreen() {
       prevFrom = prev.from;
       prevTo = prev.to;
     }
-    const prevJobs = getJobsInRange(jobs, prevFrom, prevTo);
-    let prevFilteredJobs = selectedCustomerId
-      ? prevJobs.filter((job) => job.customerId === selectedCustomerId)
-      : prevJobs;
-    if (isRmpSelected && rmpHandlerFilter) {
-      prevFilteredJobs = prevFilteredJobs.filter((job) => job.rmpHandler === rmpHandlerFilter);
-    }
-    if (showFlowFilter && jobFlowFilter !== 'all') {
-      prevFilteredJobs = prevFilteredJobs.filter(
-        (job) => (job.jobFlowType || 'slw_work') === jobFlowFilter
-      );
-    }
-    if (showFlowFilter && jobFlowFilter === 'agent_work' && agentWorkNameFilter) {
-      prevFilteredJobs = prevFilteredJobs.filter(
-        (job) => (job.workTypeName || '').trim() === agentWorkNameFilter
-      );
-    }
-
+    const prevFilteredJobs = filterRecordJobs(getJobsInRange(jobs, prevFrom, prevTo), {
+      customerId: selectedCustomerId,
+      rmpHandler: isRmpSelected ? rmpHandlerFilter : null,
+      flow: showFlowFilter ? jobFlowFilter : 'all',
+      agentWorkName: agentWorkNameFilter,
+    });
     const prevGroups = groupJobsByCard(prevFilteredJobs).filter((group) => {
       if (paymentFilter === 'all') return true;
       const status = getJobCardPaymentSummary(group.jobs).status;
       return paymentFilter === 'paid' ? status === 'Paid' : status !== 'Paid';
     });
-
-    const prevRows = prevGroups.map((group) => {
-      const payment = getJobCardPaymentSummary(group.jobs);
-      const commission = group.jobs.reduce((s, j) => s + getJobWorkerCommissionExpense(j), 0);
-      return { finalBill: payment.finalBill, commission, net: payment.net, paid: payment.paid };
-    });
-    const totalBill = prevRows.reduce((s, r) => s + r.finalBill, 0);
-    const totalNet = prevRows.reduce((s, r) => s + r.net, 0);
-    const prevReceived = prevRows.reduce((s, r) => s + r.paid, 0);
-    const prevRamaniTotals = prevGroups.reduce(
-      (acc, group) => {
-        group.jobs.forEach((job) => {
-          if (isAgentWorkJob(job)) {
-            acc.agentCommissionReceivable += getJobAgentCommissionIncome(job);
-            return;
-          }
-          acc.slwWorkRevenue += getJobFinalBillValue(job);
-        });
-        return acc;
-      },
-      { slwWorkRevenue: 0, agentCommissionReceivable: 0 }
-    );
-    return {
-      totalBill,
-      grossProfit: totalNet,
-      totalReceived: prevReceived,
-      outstanding: Math.max(0, totalBill - prevReceived),
-      slwWorkRevenue: prevRamaniTotals.slwWorkRevenue,
-      agentCommissionReceivable: prevRamaniTotals.agentCommissionReceivable,
-    };
+    return summarizePreviousPeriod(prevGroups);
   }, [
     periodMode,
     periodOffset,

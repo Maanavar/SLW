@@ -4,13 +4,11 @@ import { useCustomersQuery } from '@/hooks/useCustomersQuery';
 import { useWorkTypesQuery } from '@/hooks/useWorkTypesQuery';
 import { formatCurrency } from '@/lib/currencyUtils';
 import { getLocalDateString } from '@/lib/dateUtils';
-import { getJobFinalBillValue, isMahalingamCustomer } from '@/lib/jobUtils';
+import { getJobFinalBillValue } from '@/lib/jobUtils';
 import { getPaymentEffectivePeriodKey } from '@/lib/reportUtils';
 import {
-  buildAllocatedCollectionTotals,
   calculateCustomerBalanceAmounts,
   calculateOpeningBalanceForPeriod,
-  calculateVoucherAwareJobOutstanding,
   getAccountingPaymentsInRange,
 } from '@/lib/customerBalanceUtils';
 import {
@@ -18,7 +16,6 @@ import {
   buildPaymentScopeFields,
   generateMeaningfulPaymentId,
 } from '@/lib/paymentUtils';
-import { isWagenAutosCustomerLabel } from '@/constants/customers';
 import { SearchableSelect } from '@/components/ui/SearchableSelect';
 import { PaymentModeGroup, type PaymentMode } from '@/components/ui/PaymentModeGroup';
 import {
@@ -26,110 +23,23 @@ import {
   type RecordPaymentPrefill,
 } from '@/screens/payments/RecordPaymentModal';
 import { useToast } from '@/hooks/useToast';
-import type { Customer, Job, WorkType } from '@/types';
+import type { Customer } from '@/types';
 import { RMP_HANDLERS, type RmpHandler } from '@/constants/domain';
+import {
+  calculateInvoicePaid,
+  calculateInvoiceTotals,
+  formatDate,
+  formatDateShort,
+  getCustomerGroup,
+  getMonthLabel,
+  getMonthRange,
+  isWagenAutosCustomer,
+  isWpCustomer,
+  resolveWorkLabel,
+  selectInvoiceJobs,
+} from './invoiceUtils';
 import './InvoiceScreen.css';
 
-// â”€â”€â”€ Customer group detection â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
-
-type CustomerGroup = 'rmp' | 'ww' | 'nm' | 'default';
-
-function getCustomerGroup(customer: Customer): CustomerGroup {
-  // Explicit field takes priority over shortCode heuristic
-  if (customer.invoiceGroup) return customer.invoiceGroup;
-  const code = customer.shortCode.toUpperCase().trim();
-  if (code === 'RMP') return 'rmp';
-  if (code === 'WW') return 'ww';
-  if (isMahalingamCustomer(customer)) return 'nm';
-  return 'default';
-}
-
-// â”€â”€â”€ Work type full name lookup â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
-// job.workTypeName = full name (what we want to display)
-// job.workName     = shortCode (never use as display text)
-//
-// resolveWorkTypeName cross-checks against the live workTypes store so that
-// any shortCode or legacy abbreviated value is expanded to the current full name.
-
-function resolveWorkTypeName(rawName: string, workTypes: WorkType[]): string {
-  if (!rawName) return '-';
-  const lower = rawName.toLowerCase().trim();
-
-  // 1. Exact match on full name (most common path)
-  const byName = workTypes.find((wt) => wt.name.toLowerCase() === lower);
-  if (byName) return byName.name;
-
-  // 2. Exact match on shortCode (handles legacy entries stored as code)
-  const byCode = workTypes.find((wt) => wt.shortCode.toLowerCase() === lower);
-  if (byCode) return byCode.name;
-
-  // 3. Partial prefix match â€” handles cases where only the first word(s) were
-  //    stored (e.g. "Surface" expanding to "Surface Grinding")
-  const byPrefix = workTypes.find((wt) => wt.name.toLowerCase().startsWith(lower + ' '));
-  if (byPrefix) return byPrefix.name;
-
-  // 4. Return the raw value as-is (best effort for truly unknown entries)
-  return rawName;
-}
-
-function resolveWorkLabel(job: Job, workTypes: WorkType[]): string {
-  const base = resolveWorkTypeName(job.workTypeName || job.workName || '', workTypes);
-  return (job.workMode === 'Spot' || job.isSpotWork) ? `${base} (Spot)` : base;
-}
-
-// â”€â”€â”€ Date helpers â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
-
-function getMonthRange(month: string): { start: string; end: string } {
-  const [year, m] = month.split('-').map(Number);
-  const start = `${year}-${String(m).padStart(2, '0')}-01`;
-  const lastDay = new Date(year, m, 0).getDate();
-  const end = `${year}-${String(m).padStart(2, '0')}-${String(lastDay).padStart(2, '0')}`;
-  return { start, end };
-}
-
-function getMonthLabel(month: string): string {
-  const [year, m] = month.split('-').map(Number);
-  return new Date(year, m - 1, 1).toLocaleDateString('en-IN', { month: 'long', year: 'numeric' });
-}
-
-function formatDate(dateStr: string): string {
-  if (!dateStr) return '-';
-  const [year, month, day] = dateStr.split('-').map(Number);
-  return new Date(year, month - 1, day).toLocaleDateString('en-IN', {
-    day: '2-digit',
-    month: 'short',
-    year: 'numeric',
-  });
-}
-
-function formatDateShort(dateStr: string): string {
-  if (!dateStr) return '-';
-  const [year, month, day] = dateStr.split('-').map(Number);
-  return new Date(year, month - 1, day).toLocaleDateString('en-IN', {
-    day: '2-digit',
-    month: 'short',
-  });
-}
-
-function isWpCustomer(customer: Customer | null): boolean {
-  if (!customer) return false;
-  const code = (customer.shortCode || '').trim().toUpperCase();
-  const name = (customer.name || '').trim().toUpperCase();
-  return code === 'WP' || name === 'WP' || name.startsWith('WP ');
-}
-
-function isWagenAutosCustomer(customer: Customer | null): boolean {
-  if (!customer) return false;
-  return isWagenAutosCustomerLabel(customer.name, customer.shortCode);
-}
-
-function getBillNumberSortValue(value?: string): number {
-  if (!value) return Number.MAX_SAFE_INTEGER;
-  const match = value.match(/\d+/);
-  if (!match) return Number.MAX_SAFE_INTEGER;
-  const parsed = Number.parseInt(match[0], 10);
-  return Number.isFinite(parsed) ? parsed : Number.MAX_SAFE_INTEGER;
-}
 // â”€â”€â”€ Main screen â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
 
 export function InvoiceScreen() {
@@ -210,33 +120,7 @@ export function InvoiceScreen() {
   );
 
   const periodJobs = useMemo(
-    () =>
-      [...customerJobs.filter((j) => {
-        if (!periodStart || j.date < periodStart || j.date > periodEnd) return false;
-        if (customerGroup === 'rmp' && rmpHandlerFilter !== 'all') {
-          const handler = (j.rmpHandler ?? '').toLowerCase();
-          if (handler !== rmpHandlerFilter.toLowerCase()) return false;
-        }
-        return true;
-      })].sort(
-        (a, b) => {
-          if (customerGroup === 'rmp') {
-            const billDiff = getBillNumberSortValue(a.billNo) - getBillNumberSortValue(b.billNo);
-            if (billDiff !== 0) return billDiff;
-            const billLabelDiff = (a.billNo ?? '').localeCompare(b.billNo ?? '', undefined, {
-              numeric: true,
-              sensitivity: 'base',
-            });
-            if (billLabelDiff !== 0) return billLabelDiff;
-          }
-          const d = a.date.localeCompare(b.date);
-          if (d !== 0) return d;
-          return (a.billNo ?? '').localeCompare(b.billNo ?? '', undefined, {
-            numeric: true,
-            sensitivity: 'base',
-          });
-        }
-      ),
+    () => selectInvoiceJobs(customerJobs, { periodStart, periodEnd, customerGroup, rmpHandlerFilter }),
     [customerJobs, periodStart, periodEnd, customerGroup, rmpHandlerFilter]
   );
 
@@ -253,35 +137,16 @@ export function InvoiceScreen() {
     return getAccountingPaymentsInRange(customerPayments, { from: periodStart, to: periodEnd });
   }, [customerPayments, periodStart, periodEnd, isMonthPeriod]);
 
-  // Voucher money is credited to the period of the work it settles, so a payment whose scope
-  // spans several months is split across them instead of counted whole in each.
-  //
-  // When an RMP handler filter narrows the invoice, only that handler's works are billed, so
-  // only the money settling those works may be deducted. Allocation still runs over the
-  // customer's full job list — a voucher settles whatever it settles — but the total is then
-  // taken across the invoiced works alone. Deducting the whole period's receipts from a
-  // filtered bill understated Balance Due and could drive it negative.
-  const periodResidualPaid = useMemo(() => {
-    if (!selectedCustomer || !periodStart) return 0;
-
-    const isFiltered = periodJobs.length !== customerJobs.filter(
-      (j) => j.date >= periodStart && j.date <= periodEnd
-    ).length;
-
-    if (!isFiltered) {
-      return (
-        buildAllocatedCollectionTotals(customerJobs, customerPayments, {
-          from: periodStart,
-          to: periodEnd,
-        }).get(selectedCustomer.id) || 0
-      );
-    }
-
-    const invoicedJobIds = new Set(periodJobs.map((job) => job.id));
-    return calculateVoucherAwareJobOutstanding(customerJobs, customerPayments, selectedCustomer.id)
-      .filter((row) => invoicedJobIds.has(row.job.id))
-      .reduce((sum, row) => sum + row.paidAmount, 0);
-  }, [customerJobs, customerPayments, periodJobs, periodStart, periodEnd, selectedCustomer]);
+  const periodResidualPaid = useMemo(
+    () =>
+      selectedCustomer && periodStart
+        ? calculateInvoicePaid(selectedCustomer.id, customerJobs, customerPayments, periodJobs, {
+            from: periodStart,
+            to: periodEnd,
+          })
+        : 0,
+    [customerJobs, customerPayments, periodJobs, periodStart, periodEnd, selectedCustomer]
+  );
 
   // Old balance: openingBalance (from customer profile) + total billed before period start - total paid before period start
   const oldBalance = useMemo(() => {
@@ -292,11 +157,6 @@ export function InvoiceScreen() {
       openingBalance: Number(selectedCustomer.openingBalance) || 0,
     });
   }, [customerJobs, customerPayments, periodStart, selectedCustomer]);
-
-  const periodTotal = useMemo(
-    () => periodJobs.reduce((s, j) => s + getJobFinalBillValue(j), 0),
-    [periodJobs]
-  );
 
   const paymentsReceived = useMemo(
     () => periodResidualPaid,
@@ -313,8 +173,12 @@ export function InvoiceScreen() {
   }, [periodPayments, isMonthPeriod]);
 
   // For DC group customers, old balance isn't aggregated (invoice is per-period)
-  const grossTotal = isDcGroup || hidePreviousBalance ? periodTotal : oldBalance + periodTotal;
-  const balanceDue = grossTotal - paymentsReceived;
+  const { periodTotal, balanceDue } = calculateInvoiceTotals({
+    invoicedJobs: periodJobs,
+    oldBalance,
+    paymentsReceived,
+    excludePreviousBalance: isDcGroup || hidePreviousBalance,
+  });
 
   const periodLabel = useMemo(() => {
     if (!selectedCustomer) return '';

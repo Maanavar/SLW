@@ -15,17 +15,22 @@ import {
   getJobAgentSettlementPending,
   getJobAgentTdsAmount,
   getJobFinalBillValue,
-  getJobWorkerCommissionExpense,
   isAgentWorkJob,
 } from '@/lib/jobUtils';
-import type { CommissionWorker, Job } from '@/types';
+import type { Job } from '@/types';
+import {
+  buildWorkerCardRows,
+  getPeriodRange,
+  normalizeToken,
+  type PeriodType,
+  type WorkerCardRow,
+} from './commissionDcUtils';
 import { RMP_HANDLERS } from '@/constants/domain';
 import './CommissionDcScreen.css';
 
 // ─── Types ────────────────────────────────────────────────────────────────────
 
 type SectionTab   = 'workers' | 'history' | 'agents';
-type PeriodType   = 'month' | 'quarter' | 'half' | 'all';
 type ExtDcFilter  = 'all' | 'external' | 'internal';
 type CustomerFilter = 'all' | 'ww' | 'rmp';
 type WorkerSortKey     = 'customer' | 'outstanding' | 'status';
@@ -86,23 +91,6 @@ interface WorkerJobCardDetail {
   commission: number;
 }
 
-interface WorkerCardRow {
-  key: string;
-  workerId: number;
-  workerName: string;
-  customerId: number;
-  customerName: string;
-  date: string;
-  jobCardId: string;
-  workTypeName: string;
-  dcNo: string;
-  dcDate: string;
-  billNo: string;
-  invoice: number;
-  commission: number;
-  workerOutstanding: number;
-}
-
 interface AgentJobCardDetail {
   key: string;
   jobCardDate: string;
@@ -113,45 +101,6 @@ interface AgentJobCardDetail {
 }
 
 // ─── Helpers ──────────────────────────────────────────────────────────────────
-
-function normalizeToken(value?: string) {
-  return String(value || '').toLowerCase().replace(/[^a-z]/g, '');
-}
-
-function resolveCommissionWorkerId(job: Job, workers: CommissionWorker[]): number | null {
-  if (typeof job.commissionWorkerId === 'number') return job.commissionWorkerId;
-  const name = job.commissionWorkerName?.trim();
-  if (!name) return null;
-  const norm = name.toLowerCase();
-  return workers.find(w => w.customerId === job.customerId && w.name.toLowerCase() === norm)?.id ?? null;
-}
-
-function getPeriodRange(period: PeriodType, offset: number): { start: string | null; end: string | null; label: string } {
-  if (period === 'all') return { start: null, end: null, label: 'All Time' };
-  const now = new Date();
-  if (period === 'month') {
-    let m = now.getMonth() + offset;
-    const y = now.getFullYear() + Math.floor(m / 12);
-    m = ((m % 12) + 12) % 12;
-    const from = new Date(y, m, 1);
-    const to   = new Date(y, m + 1, 0);
-    return { start: getLocalDateString(from), end: getLocalDateString(to), label: from.toLocaleString('en-IN', { month: 'long', year: 'numeric' }) };
-  }
-  if (period === 'quarter') {
-    let q = Math.floor(now.getMonth() / 3) + offset;
-    const y = now.getFullYear() + Math.floor(q / 4);
-    q = ((q % 4) + 4) % 4;
-    const from = new Date(y, q * 3, 1);
-    const to   = new Date(y, q * 3 + 3, 0);
-    return { start: getLocalDateString(from), end: getLocalDateString(to), label: `Q${q + 1} ${y}` };
-  }
-  let h = (now.getMonth() < 6 ? 0 : 1) + offset;
-  const y = now.getFullYear() + Math.floor(h / 2);
-  h = ((h % 2) + 2) % 2;
-  const from = new Date(y, h * 6, 1);
-  const to   = new Date(y, h * 6 + 6, 0);
-  return { start: getLocalDateString(from), end: getLocalDateString(to), label: `H${h + 1} ${y}` };
-}
 
 // ─── Component ────────────────────────────────────────────────────────────────
 
@@ -251,47 +200,9 @@ export function CommissionDcScreen() {
   const workerPeriodRange = useMemo(() => getPeriodRange(workerPeriod, workerOffset), [workerPeriod, workerOffset]);
 
   const workerCardRows = useMemo<WorkerCardRow[]>(() => {
-    const grouped = new Map<string, Job[]>();
-    jobs.forEach((job) => {
-      const commission = getJobWorkerCommissionExpense(job);
-      if (commission <= 0) return;
-      const workerId = resolveCommissionWorkerId(job, commissionWorkers);
-      if (workerId === null) return;
-      const cardKey = job.jobCardId ? `card:${job.jobCardId}` : `legacy:${job.id}`;
-      const key = `${workerId}:${cardKey}`;
-      const list = grouped.get(key) ?? [];
-      list.push(job);
-      grouped.set(key, list);
-    });
-
-    const workerOutstandingMap = new Map<number, number>();
-    workerRows.forEach((row) => workerOutstandingMap.set(row.workerId, row.outstanding));
-
-    return Array.from(grouped.entries()).map(([key, groupJobs]) => {
-      const sorted = [...groupJobs].sort((a, b) => (a.jobCardLine || a.id) - (b.jobCardLine || b.id));
-      const primary = sorted[0];
-      const workerId = resolveCommissionWorkerId(primary, commissionWorkers) ?? -1;
-      const workerName =
-        commissionWorkers.find((w) => w.id === workerId)?.name ||
-        primary.commissionWorkerName ||
-        'Worker';
-      return {
-        key,
-        workerId,
-        workerName,
-        customerId: primary.customerId,
-        customerName: getCustomer(primary.customerId)?.name || '—',
-        date: primary.date,
-        jobCardId: primary.jobCardId || `LEGACY-${primary.id}`,
-        workTypeName: primary.workTypeName || '—',
-        dcNo: primary.dcNo || '',
-        dcDate: primary.dcDate || '',
-        billNo: primary.billNo || '',
-        invoice: sorted.reduce((sum, j) => sum + getJobFinalBillValue(j), 0),
-        commission: sorted.reduce((sum, j) => sum + getJobWorkerCommissionExpense(j), 0),
-        workerOutstanding: workerOutstandingMap.get(workerId) ?? 0,
-      };
-    });
+    const outstandingByWorker = new Map<number, number>();
+    workerRows.forEach((row) => outstandingByWorker.set(row.workerId, row.outstanding));
+    return buildWorkerCardRows(jobs, commissionWorkers, outstandingByWorker, (id) => getCustomer(id)?.name);
   }, [jobs, commissionWorkers, workerRows, getCustomer]);
 
   const filteredWorkerCardRows = useMemo(() => {
