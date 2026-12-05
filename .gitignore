@@ -21,6 +21,9 @@ backend/dist/
 # Environment
 .env
 backend/.env
+
+# TLS cert/key (self-signed for now; real certs later go here too — never commit either)
+certs/
 .env.local
 .env.*.local
 

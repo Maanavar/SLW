@@ -59,7 +59,25 @@ docker exec $CONTAINER psql -U $DB_USER -c "SELECT pg_terminate_backend(pid) FRO
 docker exec $CONTAINER psql -U $DB_USER -c "DROP DATABASE IF EXISTS $DB_NAME;" postgres | Out-Null
 docker exec $CONTAINER psql -U $DB_USER -c "CREATE DATABASE $DB_NAME;" postgres | Out-Null
 
-Get-Content $selectedFile | docker exec -i $CONTAINER psql -U $DB_USER $DB_NAME
+# Copy the file in rather than piping it: PowerShell 5.1 pipes rewrite line endings. Dumps made by
+# older versions of backup-db.ps1 carry a BOM and CRLF; undo that first (pg_dump escapes a real CR
+# inside data, so every raw CRLF in such a file was added by PowerShell).
+$bytes = [IO.File]::ReadAllBytes($selectedFile)
+$sendFile = $selectedFile
+$tempFile = $null
+if ($bytes.Length -ge 3 -and $bytes[0] -eq 0xEF -and $bytes[1] -eq 0xBB -and $bytes[2] -eq 0xBF) {
+    $text = [Text.Encoding]::UTF8.GetString($bytes, 3, $bytes.Length - 3).Replace("`r`n", "`n")
+    $tempFile = Join-Path ([IO.Path]::GetTempPath()) "slw_restore_clean.sql"
+    [IO.File]::WriteAllBytes($tempFile, (New-Object Text.UTF8Encoding($false)).GetBytes($text))
+    $sendFile = $tempFile
+    Write-Host "Normalised line endings from an older backup format." -ForegroundColor Yellow
+}
+docker cp $sendFile "${CONTAINER}:/tmp/restore.sql" | Out-Null
+docker exec $CONTAINER psql -U $DB_USER -d $DB_NAME -f /tmp/restore.sql
+$restoreExit = $LASTEXITCODE
+docker exec $CONTAINER rm -f /tmp/restore.sql | Out-Null
+if ($tempFile) { Remove-Item $tempFile -ErrorAction SilentlyContinue }
+$LASTEXITCODE = $restoreExit
 
 if ($LASTEXITCODE -eq 0) {
     Write-Host "Restore complete." -ForegroundColor Green

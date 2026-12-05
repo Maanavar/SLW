@@ -31,9 +31,14 @@ $timestamp  = Get-Date -Format "yyyyMMdd_HHmm"
 $backupFile = Join-Path $BACKUP_DIR "slw_$timestamp.sql"
 
 Write-Host "Creating backup: slw_$timestamp.sql ..." -ForegroundColor Cyan
-docker exec $CONTAINER pg_dump -U $DB_USER $DB_NAME | Out-File -FilePath $backupFile -Encoding utf8
+# Dump and copy as files, never through a PowerShell pipe: Windows PowerShell 5.1 adds a BOM and
+# rewrites LF to CRLF, which puts a stray \r at the end of every COPY row on restore.
+$remoteFile = "/tmp/$([IO.Path]::GetFileName($backupFile))"
+docker exec $CONTAINER pg_dump -U $DB_USER -f $remoteFile $DB_NAME
+if ($LASTEXITCODE -eq 0) { docker cp "${CONTAINER}:$remoteFile" $backupFile | Out-Null }
+docker exec $CONTAINER rm -f $remoteFile | Out-Null
 
-if ($LASTEXITCODE -ne 0 -or (Get-Item $backupFile).Length -lt 100) {
+if ($LASTEXITCODE -ne 0 -or -not (Test-Path $backupFile) -or (Get-Item $backupFile).Length -lt 100) {
     Write-Host "ERROR: Backup failed or file is empty." -ForegroundColor Red
     Remove-Item $backupFile -ErrorAction SilentlyContinue
     exit 1

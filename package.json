@@ -28,7 +28,9 @@
     "prod:down": "docker compose -f docker-compose.prod.yml down",
     "db:backup": "powershell -ExecutionPolicy Bypass -File scripts\\backup-db.ps1",
     "db:restore": "powershell -ExecutionPolicy Bypass -File scripts\\restore-db.ps1",
-    "db:backup:schedule": "powershell -ExecutionPolicy Bypass -File scripts\\setup-scheduled-backup.ps1"
+    "db:backup:schedule": "powershell -ExecutionPolicy Bypass -File scripts\\setup-scheduled-backup.ps1",
+    "db:backup:prod": "powershell -ExecutionPolicy Bypass -File scripts\\backup-db-prod.ps1",
+    "db:restore:prod": "powershell -ExecutionPolicy Bypass -File scripts\\restore-db-prod.ps1"
   },
   "keywords": [
     "business",

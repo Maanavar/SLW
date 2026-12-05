@@ -2,6 +2,10 @@ FROM node:20-alpine AS build
 
 WORKDIR /app
 
+# Alpine ships no openssl package; Prisma's engine can't detect libssl without it and
+# `prisma generate` silently picks the wrong engine binary for the runtime image.
+RUN apk add --no-cache openssl
+
 COPY package*.json ./
 RUN npm ci
 
@@ -18,6 +22,10 @@ FROM node:20-alpine AS runtime
 
 WORKDIR /app
 ENV NODE_ENV=production
+
+# `prisma migrate deploy` runs the query/schema engine at container start, same requirement
+# as the build stage above.
+RUN apk add --no-cache openssl
 
 COPY --from=build /app/package*.json ./
 COPY --from=build /app/node_modules ./node_modules
