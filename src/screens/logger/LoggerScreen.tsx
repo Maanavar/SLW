@@ -389,7 +389,7 @@ export function LoggerScreen() {
     if (log.entityId) {
       params.set('focus', String(log.entityId));
     }
-    navigate(`${target.path}?${params.toString()}`);
+    void navigate(`${target.path}?${params.toString()}`);
   };
 
   const requireConfirmThenRun = (

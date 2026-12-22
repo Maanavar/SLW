@@ -31,7 +31,7 @@ import { calculateCustomerBalance, getJobFinalBillValue, getJobPaidAmount } from
 import type { Customer, Job, Payment } from '@/types';
 import './RecordPaymentModal.css';
 
-type PaymentScope = 'manual' | 'week' | 'month' | 'range';
+type PaymentScope = 'manual' | 'advance' | 'week' | 'month' | 'range';
 
 function getMonthRange(month: string, today: string): { from: string; to: string } {
   const [yearStr, monthStr] = month.split('-');
@@ -151,7 +151,7 @@ export function RecordPaymentModal({
   }, [isSettled, selectedCustomer, collectionDisplay.toCollect]);
 
   useEffect(() => {
-    if (paymentScope !== 'manual') {
+    if (paymentScope !== 'manual' && paymentScope !== 'advance') {
       // The advance is a standing, undated figure; netting it off every scoped payment would
       // let the same advance cover each one.
       setAmount(scopedPendingAmount > 0 ? String(scopedPendingAmount) : '');
@@ -227,7 +227,7 @@ export function RecordPaymentModal({
 
     if (paymentDate > today) { toast.error('Error', 'Future payment date not allowed'); return; }
 
-    if (paymentScope !== 'manual') {
+    if (paymentScope !== 'manual' && paymentScope !== 'advance') {
       const requiredScopedAmount = scopedPendingAmount;
       if (!scopeRange?.from || !scopeRange?.to) { toast.error('Error', 'Select a valid date scope'); return; }
       if (scopeRange.from > scopeRange.to)        { toast.error('Error', 'Start date must be before end date'); return; }
@@ -385,7 +385,7 @@ export function RecordPaymentModal({
           <div className="rpm-field">
             <label className="rpm-label">Scope</label>
             <div className="rpm-scope-tabs">
-              {(['manual', 'week', 'month', 'range'] as PaymentScope[]).map(s => (
+              {(['manual', 'advance', 'week', 'month', 'range'] as PaymentScope[]).map(s => (
                 <button
                   key={s}
                   type="button"
@@ -411,6 +411,13 @@ export function RecordPaymentModal({
               Month scope
             </button>{' '}
             so invoices stay accurate.
+          </p>
+        )}
+
+        {!isSettled && paymentScope === 'advance' && (
+          <p className="rpm-scope-hint">
+            Money paid ahead of the work. It clears any older dues first; what is left pays this
+            customer&apos;s next job cards by itself.
           </p>
         )}
 
@@ -468,7 +475,7 @@ export function RecordPaymentModal({
         )}
 
         {/* Pending quick-fill */}
-        {!isSettled && paymentScope !== 'manual' && scopedPendingAmount > 0 && (
+        {!isSettled && scopedPendingAmount > 0 && (
           <div className="rpm-quick-fill">
             <span className="rpm-quick-fill-label">Pending: {formatCurrency(scopedPendingAmount)}</span>
             <button type="button" className="rpm-quick-fill-btn" onClick={() => setAmount(String(scopedPendingAmount))}>

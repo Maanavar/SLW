@@ -1,6 +1,7 @@
 import { z } from 'zod';
 import { PAYMENT_MODES, PAYMENT_STATUSES, WORK_MODES } from './constants';
 import { isLocalDateString } from '../utils/date';
+import { toUpdateSchema } from './partialUpdate';
 
 const localDateSchema = z.string().refine(isLocalDateString, {
   message: 'Date must be in YYYY-MM-DD format.',
@@ -38,7 +39,7 @@ export const createJobSchema = z.object({
   notes: z.string().trim().max(1000).nullable().optional(),
 });
 
-export const updateJobSchema = createJobSchema.partial();
+export const updateJobSchema = toUpdateSchema(createJobSchema);
 
 export const createBulkJobsSchema = z.object({
   jobs: z.array(createJobSchema).min(1),

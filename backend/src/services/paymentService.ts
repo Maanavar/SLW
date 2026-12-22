@@ -2,8 +2,10 @@ import { Prisma } from '@prisma/client';
 import { prisma } from '../db/prisma';
 import { cacheGet, cacheSet, cacheInvalidatePrefix } from '../lib/cache';
 import {
+  assertAdvanceHasNoScope,
   assertBreakdownMatchesAmount,
   assertScopeIsConsistent,
+  mergeAdvance,
   mergeScope,
 } from '../domain/paymentRules';
 import type { CreatePaymentInput, UpdatePaymentInput } from '../domain/paymentSchemas';
@@ -92,11 +94,13 @@ export async function createPayment(payload: CreatePaymentInput, actor: ActorCon
   await assertDateMutationAllowed(payload.date, 'Payment creation');
   await assertCustomerExists(payload.customerId);
   assertBreakdownMatchesAmount(payload.breakdown, payload.amount);
-  assertScopeIsConsistent({
+  const scope = {
     paymentForMonth: payload.paymentForMonth ?? null,
     paymentForDate: payload.paymentForDate ?? null,
     paymentForFromDate: payload.paymentForFromDate ?? null,
-  });
+  };
+  assertScopeIsConsistent(scope);
+  assertAdvanceHasNoScope(payload.isAdvance ?? false, scope);
 
   const data: Prisma.PaymentUncheckedCreateInput = {
     customerId: payload.customerId,
@@ -105,9 +109,8 @@ export async function createPayment(payload: CreatePaymentInput, actor: ActorCon
     paymentMode: payload.paymentMode,
     breakdown: normalizeBreakdown(payload.breakdown),
     referenceNumber: payload.referenceNumber ?? null,
-    paymentForMonth: payload.paymentForMonth ?? null,
-    paymentForDate: payload.paymentForDate ?? null,
-    paymentForFromDate: payload.paymentForFromDate ?? null,
+    ...scope,
+    isAdvance: payload.isAdvance ?? false,
     notes: payload.notes ?? null,
   };
 
@@ -160,7 +163,8 @@ export async function updatePayment(
   const touchesScope =
     payload.paymentForMonth !== undefined ||
     payload.paymentForDate !== undefined ||
-    payload.paymentForFromDate !== undefined;
+    payload.paymentForFromDate !== undefined ||
+    payload.isAdvance !== undefined;
   if (touchesScope) {
     const scope = mergeScope(
       {
@@ -170,7 +174,10 @@ export async function updatePayment(
       },
       payload
     );
+    const isAdvance = mergeAdvance(existing.isAdvance, payload);
     assertScopeIsConsistent(scope);
+    assertAdvanceHasNoScope(isAdvance, scope);
+    data.isAdvance = isAdvance;
     data.paymentForMonth = scope.paymentForMonth;
     data.paymentForDate = scope.paymentForDate;
     data.paymentForFromDate = scope.paymentForFromDate;

@@ -8,6 +8,7 @@ import { TypeBadge } from '@/components/ui/Badge';
 import { formatCurrency } from '@/lib/currencyUtils';
 import { rankCustomers } from '@/lib/customerRankingUtils';
 import { calculateCustomerAgeing } from '@/lib/financeUtils';
+import { getUnusedAdvances } from '@/lib/customerBalanceUtils';
 import { type Customer } from '@/types';
 import './CustomersScreen.css';
 
@@ -27,7 +28,11 @@ export function CustomersScreen() {
   const deepLinkSearch = (searchParams.get('search') || '').trim();
   const deepLinkCustomerId = Number(searchParams.get('customerId') || 0);
 
-  const customers = showInactive ? allCustomers : allCustomers.filter((c) => c.isActive);
+  const unusedAdvances = useMemo(() => getUnusedAdvances(jobs, payments), [jobs, payments]);
+  // The column shows advances still unused in the payment ledger, not the retired profile field.
+  const customers = (showInactive ? allCustomers : allCustomers.filter((c) => c.isActive)).map(
+    (c) => ({ ...c, advanceBalance: unusedAdvances.get(c.id) || 0 })
+  );
   const inactiveCount = allCustomers.filter((c) => !c.isActive).length;
 
   const typeCounts: Record<Exclude<TypeFilter, 'all'>, number> = {

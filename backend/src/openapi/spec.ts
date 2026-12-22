@@ -144,6 +144,7 @@ export const openApiSpec: OpenAPIObject = {
           paymentForMonth: { type: 'string', nullable: true },
           paymentForDate: { type: 'string', format: 'date', nullable: true },
           paymentForFromDate: { type: 'string', format: 'date', nullable: true },
+          isAdvance: { type: 'boolean' },
           notes: { type: 'string', nullable: true },
           createdAt: { type: 'string', format: 'date-time' },
         },

@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { toUpdateSchema } from './partialUpdate';
 
 export const DEDUCTEE_TYPES = ['individual', 'huf', 'company', 'firm', 'other'] as const;
 export type DeducteeType = (typeof DEDUCTEE_TYPES)[number];
@@ -44,7 +45,7 @@ export const createAgentProfileSchema = z.object({
   notes: z.string().trim().max(1000).nullable().optional(),
 });
 
-export const updateAgentProfileSchema = createAgentProfileSchema.partial();
+export const updateAgentProfileSchema = toUpdateSchema(createAgentProfileSchema);
 
 export type CreateAgentProfileInput = z.infer<typeof createAgentProfileSchema>;
 export type UpdateAgentProfileInput = z.infer<typeof updateAgentProfileSchema>;

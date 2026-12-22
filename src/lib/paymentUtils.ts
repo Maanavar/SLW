@@ -45,7 +45,7 @@ export function getPaymentDisplayId(payment: Payment, customer?: Customer): stri
   return `PAY-${payment.id}`;
 }
 
-export type PaymentScopeKind = 'manual' | 'week' | 'month' | 'range';
+export type PaymentScopeKind = 'manual' | 'advance' | 'week' | 'month' | 'range';
 
 export const SINGLE_MODE_LABELS: Record<'cash' | 'upi' | 'bank' | 'cheque', PaymentMode> = {
   cash: 'Cash',
@@ -62,7 +62,8 @@ export const SINGLE_MODE_LABELS: Record<'cash' | 'upi' | 'bank' | 'cheque', Paym
 export function buildPaymentScopeFields(
   scope: PaymentScopeKind,
   input: { month?: string; from?: string; to?: string }
-): Pick<Payment, 'paymentForMonth' | 'paymentForFromDate' | 'paymentForDate'> {
+): Pick<Payment, 'paymentForMonth' | 'paymentForFromDate' | 'paymentForDate' | 'isAdvance'> {
+  if (scope === 'advance') return { isAdvance: true };
   if (scope === 'month') return { paymentForMonth: input.month };
   if (scope === 'week' || scope === 'range') {
     return { paymentForFromDate: input.from, paymentForDate: input.to };

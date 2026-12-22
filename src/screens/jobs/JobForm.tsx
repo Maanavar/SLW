@@ -32,7 +32,7 @@ import { formatCurrency } from '@/lib/currencyUtils';
 import { getLocalDateString } from '@/lib/dateUtils';
 import { describeBillNoJump } from '@/lib/billNoUtils';
 import { groupJobsByCard } from '@/lib/reportUtils';
-import { buildCollectionRecords } from '@/lib/customerBalanceUtils';
+import { buildCollectionRecords, getUnusedAdvances } from '@/lib/customerBalanceUtils';
 import {
   buildDcUpdateFields,
   getJobCardPaymentSummary,
@@ -312,6 +312,10 @@ export function JobForm() {
   const agentTds = useAgentCommission ? (parseFloat(agentTdsAmount) || 0) : 0;
   const agentNetPayable = useAgentCommission ? Math.max(0, totalAmount - agentCommission - agentTds) : 0;
   const enteredPaidAmount = paymentIntent === 'now' ? parseFloat(paidAmount) || 0 : 0;
+  const unusedAdvance = useMemo(
+    () => (selectedCustomer ? getUnusedAdvances(rawJobs, payments).get(selectedCustomer.id) || 0 : 0),
+    [selectedCustomer, rawJobs, payments]
+  );
   const nextCardId = useMemo(() => generateJobCardId(jobDate, jobs), [jobDate, jobs]);
   const editingCardId = useMemo(
     () => rawJobs.find((job) => editingJobIds.includes(job.id))?.jobCardId || '',
@@ -1340,9 +1344,9 @@ export function JobForm() {
                 {showDcFields && <span className="cust-flag flag-dc">DC required</span>}
                 {showBillNoField && <span className="cust-flag">Bill No required</span>}
                 {showRmpHandlerField && <span className="cust-flag flag-rmp">RMP</span>}
-                {(selectedCustomer.advanceBalance || 0) > 0 && (
+                {unusedAdvance > 0 && (
                   <span className="cust-flag flag-advance">
-                    Advance {formatCurrency(selectedCustomer.advanceBalance || 0)}
+                    Advance {formatCurrency(unusedAdvance)}
                   </span>
                 )}
                 {(() => {

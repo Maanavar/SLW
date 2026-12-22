@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { toUpdateSchema } from './partialUpdate';
 
 export const createWorkTypeSchema = z.object({
   category: z.string().trim().min(1).max(60),
@@ -9,7 +10,7 @@ export const createWorkTypeSchema = z.object({
   isActive: z.boolean().default(true),
 });
 
-export const updateWorkTypeSchema = createWorkTypeSchema.partial();
+export const updateWorkTypeSchema = toUpdateSchema(createWorkTypeSchema);
 
 export type CreateWorkTypeInput = z.infer<typeof createWorkTypeSchema>;
 export type UpdateWorkTypeInput = z.infer<typeof updateWorkTypeSchema>;

@@ -1,6 +1,7 @@
 import { z } from 'zod';
 import { EXPENSE_CATEGORIES } from './constants';
 import { isLocalDateString } from '../utils/date';
+import { toUpdateSchema } from './partialUpdate';
 
 const localDateSchema = z.string().refine(isLocalDateString, {
   message: 'Date must be in YYYY-MM-DD format.',
@@ -16,7 +17,7 @@ export const createExpenseSchema = z.object({
   notes: z.string().trim().max(1000).nullable().optional(),
 });
 
-export const updateExpenseSchema = createExpenseSchema.partial();
+export const updateExpenseSchema = toUpdateSchema(createExpenseSchema);
 
 export type CreateExpenseInput = z.infer<typeof createExpenseSchema>;
 export type UpdateExpenseInput = z.infer<typeof updateExpenseSchema>;

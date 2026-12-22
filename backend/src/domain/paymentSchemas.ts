@@ -1,6 +1,7 @@
 import { z } from 'zod';
 import { PAYMENT_MODES } from './constants';
 import { isLocalDateString } from '../utils/date';
+import { toUpdateSchema } from './partialUpdate';
 
 const localDateSchema = z.string().refine(isLocalDateString, {
   message: 'Date must be in YYYY-MM-DD format.',
@@ -32,10 +33,11 @@ export const createPaymentSchema = z.object({
     .optional(),
   paymentForDate: localDateSchema.nullable().optional(),
   paymentForFromDate: localDateSchema.nullable().optional(),
+  isAdvance: z.boolean().optional(),
   notes: z.string().max(1000).nullable().optional(),
 });
 
-export const updatePaymentSchema = createPaymentSchema.partial();
+export const updatePaymentSchema = toUpdateSchema(createPaymentSchema);
 
 export type CreatePaymentInput = z.infer<typeof createPaymentSchema>;
 export type UpdatePaymentInput = z.infer<typeof updatePaymentSchema>;

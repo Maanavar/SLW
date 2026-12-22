@@ -103,7 +103,10 @@ export function buildCustomerStatement(
     .filter((record) => record.creditDate >= from && record.creditDate <= to)
     .forEach((record) => {
       const fromVoucher = record.source === 'Payment Voucher';
-      const key = `${record.creditDate}|${fromVoucher ? `P${record.paymentId}` : 'card'}|${record.paymentMode}|${record.jobId === null}`;
+      // An advance reads the same whether or not later work has used it, so a printed
+      // statement does not change when new jobs are booked.
+      const isCredit = record.jobId === null || Boolean(record.fromAdvance);
+      const key = `${record.creditDate}|${fromVoucher ? `P${record.paymentId}` : 'card'}|${record.paymentMode}|${isCredit}`;
       const paise = toPaise(record.amount);
       const existing = credits.get(key);
       if (existing) {
@@ -112,7 +115,7 @@ export function buildCustomerStatement(
       }
       const received = record.receivedDate !== record.creditDate ? ` (received ${record.receivedDate})` : '';
       const description =
-        record.jobId === null
+        isCredit
           ? `Advance / overpayment · ${record.paymentMode}${received}`
           : fromVoucher
             ? `Payment · ${record.paymentMode}${received}`

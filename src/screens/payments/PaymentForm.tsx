@@ -109,6 +109,7 @@ function getPaymentDisplayId(row: PaymentDisplay): string {
  * so say so instead of leaving the cell blank.
  */
 function formatPaymentPeriod(row: PaymentDisplay): string | null {
+  if (row.isAdvance) return 'Advance';
   if (row.paymentForMonth) {
     return new Date(`${row.paymentForMonth}-01T00:00:00`).toLocaleDateString('en-IN', {
       month: 'short',
@@ -240,6 +241,7 @@ export function PaymentForm() {
       paymentForMonth: event.paymentForMonth,
       paymentForDate: event.paymentForDate,
       paymentForFromDate: event.paymentForFromDate,
+      isAdvance: event.isAdvance,
       customerName: getCustomer(event.customerId)?.name || 'Unknown',
       source: event.source,
       jobCardId: event.jobCardId || '-',

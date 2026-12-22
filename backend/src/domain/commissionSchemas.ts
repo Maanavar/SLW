@@ -1,5 +1,6 @@
 import { z } from 'zod';
 import { isLocalDateString } from '../utils/date';
+import { toUpdateSchema } from './partialUpdate';
 
 const localDateSchema = z.string().refine(isLocalDateString, {
   message: 'Date must be in YYYY-MM-DD format.',
@@ -36,9 +37,9 @@ export const createCommissionPaymentSchema = commissionPaymentBaseSchema.superRe
 });
 
 // The payout kind is fixed at creation.
-export const updateCommissionPaymentSchema = commissionPaymentBaseSchema
-  .omit({ paymentType: true })
-  .partial();
+export const updateCommissionPaymentSchema = toUpdateSchema(
+  commissionPaymentBaseSchema.omit({ paymentType: true })
+);
 
 export type CreateCommissionPaymentInput = z.infer<typeof createCommissionPaymentSchema>;
 export type UpdateCommissionPaymentInput = z.infer<typeof updateCommissionPaymentSchema>;
@@ -52,7 +53,7 @@ export const createCommissionWorkerSchema = z.object({
   isAgent: z.boolean().default(false),
 });
 
-export const updateCommissionWorkerSchema = createCommissionWorkerSchema.partial();
+export const updateCommissionWorkerSchema = toUpdateSchema(createCommissionWorkerSchema);
 
 export type CreateCommissionWorkerInput = z.infer<typeof createCommissionWorkerSchema>;
 export type UpdateCommissionWorkerInput = z.infer<typeof updateCommissionWorkerSchema>;

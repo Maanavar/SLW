@@ -44,6 +44,7 @@ export interface PaymentEvent {
   paymentForMonth?: Payment['paymentForMonth'];
   paymentForDate?: Payment['paymentForDate'];
   paymentForFromDate?: Payment['paymentForFromDate'];
+  isAdvance?: boolean;
 }
 
 /**
@@ -101,6 +102,7 @@ export function getPaymentEventsInRange(
       paymentForMonth: p.paymentForMonth,
       paymentForDate: p.paymentForDate,
       paymentForFromDate: p.paymentForFromDate,
+      isAdvance: p.isAdvance,
     };
   });
 

@@ -16,7 +16,15 @@ export async function getCustomer(customerId: number) {
   return customer;
 }
 
+/** An advance with no date rewrites every past balance, so it must be a dated payment instead. */
+function assertNoUndatedAdvance(advanceBalance: number | undefined) {
+  if (advanceBalance) {
+    throw new HttpError(400, 'Record an advance as a payment marked "Advance", so it has a date.');
+  }
+}
+
 export async function createCustomer(payload: CreateCustomerInput, actor: ActorContext) {
+  assertNoUndatedAdvance(payload.advanceBalance);
   const created = await prisma.customer.create({ data: payload });
 
   await createActivityLog({
@@ -45,6 +53,9 @@ export async function updateCustomer(
       payload.openingBalance !== Number(existing.openingBalance)) ||
     (payload.advanceBalance !== undefined &&
       payload.advanceBalance !== Number(existing.advanceBalance));
+  if (payload.advanceBalance !== Number(existing.advanceBalance)) {
+    assertNoUndatedAdvance(payload.advanceBalance);
+  }
   if (changesBalance) {
     await assertCustomerBalanceEditAllowed(customerId, 'Customer balance edit');
   }

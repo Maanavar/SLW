@@ -24,7 +24,7 @@ export function LoginScreen() {
       try {
         await apiClient.getAuthSession();
         if (active) {
-          navigate(redirectPath, { replace: true });
+          void navigate(redirectPath, { replace: true });
         }
       } catch {
         // Not authenticated yet.
@@ -52,7 +52,7 @@ export function LoginScreen() {
         name: name.trim() || undefined,
         password: password.trim(),
       });
-      navigate(redirectPath, { replace: true });
+      void navigate(redirectPath, { replace: true });
     } catch (loginError) {
       const message = loginError instanceof Error ? loginError.message : 'Login failed';
       setError(message);

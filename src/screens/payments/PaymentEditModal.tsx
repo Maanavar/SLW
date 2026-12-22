@@ -35,6 +35,7 @@ export function PaymentEditModal({
   const [paymentForMonth, setPaymentForMonth] = useState(payment?.paymentForMonth || '');
   const [paymentForFromDate, setPaymentForFromDate] = useState(payment?.paymentForFromDate || '');
   const [paymentForDate, setPaymentForDate] = useState(payment?.paymentForDate || '');
+  const [isAdvance, setIsAdvance] = useState(Boolean(payment?.isAdvance));
   const [isSaving, setIsSaving] = useState(false);
   const [isDeleting, setIsDeleting] = useState(false);
 
@@ -48,6 +49,7 @@ export function PaymentEditModal({
       setPaymentForMonth(payment.paymentForMonth || '');
       setPaymentForFromDate(payment.paymentForFromDate || '');
       setPaymentForDate(payment.paymentForDate || '');
+      setIsAdvance(Boolean(payment.isAdvance));
     }
   }, [payment, isOpen]);
 
@@ -85,9 +87,10 @@ export function PaymentEditModal({
         notes: notes || undefined,
         // null, not undefined — undefined is dropped from the request body and the
         // backend keeps the old scope, making a wrong period impossible to remove.
-        paymentForMonth: paymentForMonth || null,
-        paymentForFromDate: paymentForFromDate || null,
-        paymentForDate: paymentForDate || null,
+        paymentForMonth: (!isAdvance && paymentForMonth) || null,
+        paymentForFromDate: (!isAdvance && paymentForFromDate) || null,
+        paymentForDate: (!isAdvance && paymentForDate) || null,
+        isAdvance,
       });
       toast.success('Success', 'Payment updated successfully');
       onClose();
@@ -190,6 +193,21 @@ export function PaymentEditModal({
         </div>
 
         <div className="form-group">
+          <label className="form-label" htmlFor="edit-advance">
+            <input
+              id="edit-advance"
+              type="checkbox"
+              checked={isAdvance}
+              onChange={(e) => setIsAdvance(e.target.checked)}
+            />{' '}
+            Advance for future work
+          </label>
+          <p className="form-hint">
+            Clears any older dues first; what is left pays the customer&apos;s next job cards.
+          </p>
+        </div>
+
+        {!isAdvance && <div className="form-group">
           <label className="form-label">Payment Scope (Optional)</label>
           <p className="form-hint">
             The work period this payment settles. Leave all three blank and it counts against
@@ -236,7 +254,7 @@ export function PaymentEditModal({
               onChange={(e) => setPaymentForDate(e.target.value)}
             />
           </div>
-        </div>
+        </div>}
 
         <div className="payment-edit-actions">
           <button

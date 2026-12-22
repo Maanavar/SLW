@@ -72,7 +72,7 @@ export function NotificationBell() {
 
   const handleNavigate = (link: string) => {
     setOpen(false);
-    navigate(link);
+    void navigate(link);
   };
 
   return (

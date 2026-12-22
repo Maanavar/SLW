@@ -91,7 +91,7 @@ export function TopHeader() {
   const handleLogout = async () => {
     await apiClient.logout();
     window.dispatchEvent(new Event('slw-auth-changed'));
-    navigate('/login', { replace: true });
+    void navigate('/login', { replace: true });
   };
 
   // Close dropdown on outside click

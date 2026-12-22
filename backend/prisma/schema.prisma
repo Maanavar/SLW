@@ -119,6 +119,7 @@ model Payment {
   paymentForMonth    String?  @db.VarChar(20)
   paymentForDate     String?  @db.VarChar(10)
   paymentForFromDate String?  @db.VarChar(10)
+  isAdvance          Boolean  @default(false)
   notes              String?
   createdAt          DateTime @default(now())
   updatedAt          DateTime @updatedAt

@@ -53,7 +53,7 @@ export function Sidebar() {
   const handleLogout = async () => {
     await apiClient.logout();
     window.dispatchEvent(new Event('slw-auth-changed'));
-    navigate('/login', { replace: true });
+    void navigate('/login', { replace: true });
   };
   const today = getLocalDateString(new Date());
   const todayCount = groupJobsByCard(jobs.filter((j) => j.date === today)).length;

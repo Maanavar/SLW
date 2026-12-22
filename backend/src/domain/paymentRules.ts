@@ -40,6 +40,28 @@ export function assertScopeIsConsistent(scope: PaymentScope): void {
   }
 }
 
+const hasScope = (scope: Partial<Record<keyof PaymentScope, string | null | undefined>>) =>
+  Boolean(scope.paymentForMonth || scope.paymentForDate || scope.paymentForFromDate);
+
+/** An advance has no work period yet: it settles whatever is booked next. */
+export function assertAdvanceHasNoScope(isAdvance: boolean, scope: PaymentScope): void {
+  if (isAdvance && hasScope(scope)) {
+    throw new HttpError(400, 'An advance cannot also be tied to a month or date range.');
+  }
+}
+
+/**
+ * Applies a partial update to the advance flag. Giving an advance a work period turns it into an
+ * ordinary payment, unless the request insists on both, which is then refused.
+ */
+export function mergeAdvance(
+  existing: boolean,
+  patch: { isAdvance?: boolean } & Partial<Record<keyof PaymentScope, string | null | undefined>>
+): boolean {
+  if (patch.isAdvance !== undefined) return patch.isAdvance;
+  return existing && !hasScope(patch);
+}
+
 /**
  * Applies a partial update to the stored scope. Setting one kind of scope clears the others
  * unless the request also sets them, so switching a payment from a range to a month works

@@ -147,7 +147,7 @@ Job                id, customerId (FK), workTypeName, quantity, amount,
                    agentName, agentCommissionAmount, agentTdsAmount
 Payment            id, customerId (FK), amount, date, paymentMode,
                    breakdown (JSON), referenceNumber,
-                   paymentForMonth, paymentForDate, paymentForFromDate
+                   paymentForMonth, paymentForDate, paymentForFromDate, isAdvance
 CommissionWorker   id, customerId (FK), name, shareType, shareValue, isActive, isAgent
 CommissionPayment  id, workerId, workerName, customerId, jobIds (JSON), amount, date,
                    paymentType ('worker'|'agent'), agentName
@@ -273,6 +273,18 @@ voucher scoped to May report June as 167% collected with nothing outstanding.
 wrapper; `basis` defaults to `'credit'` and should stay that way unless you are genuinely
 reporting cash movement.
 
+### Advances
+
+- An advance is a dated `Payment` with `isAdvance = true` and no work period ("Advance" in Record
+  Payment). It clears older dues first; the rest settles later job cards, oldest first, after every
+  other voucher has been applied.
+- That later money keeps `creditDate` = the day the advance was paid (`fromAdvance` on the record).
+  Never move it to the later job's date: that would change balances of months already reported.
+- `getUnusedAdvances(jobs, payments)` is what is still unused. An unscoped payment **without** the
+  flag never reaches later cards.
+- `Customer.advanceBalance` is retired: the API refuses a new value. Calculations still read it so an
+  old backup restores correctly.
+
 ### Other invariants
 
 - **Bill the customer with `getJobFinalBillValue`.** `getJobNetValue + commission` is the
@@ -394,6 +406,8 @@ both exclude it, and `RevenueMetrics.agentTds` exists so the P&L still foots.
 
 - Frontend: validate form inputs before submission.
 - Backend: validate every `req.body` and `req.query` in route handlers before passing to services.
+- Build update schemas with `toUpdateSchema` (`domain/partialUpdate.ts`), never `.partial()`: Zod 4
+  fills defaults into partial updates, which would reset fields the request did not mention.
 - Reuse domain Zod schemas from `backend/src/domain/` when the same shape is needed in multiple routes.
 
 ### Prisma

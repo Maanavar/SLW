@@ -27,7 +27,7 @@ export default function App() {
   const handleSessionLogout = useCallback(async () => {
     await apiClient.logout();
     window.dispatchEvent(new Event('slw-auth-changed'));
-    navigate('/login', { replace: true });
+    void navigate('/login', { replace: true });
   }, [navigate]);
 
   const { showWarning, secondsLeft, stayActive } = useSessionTimeout(handleSessionLogout);
@@ -46,7 +46,7 @@ export default function App() {
         try {
           const lastRoute = localStorage.getItem(key);
           if (lastRoute && lastRoute !== '/' && lastRoute !== '/login') {
-            navigate(lastRoute, { replace: true });
+            void navigate(lastRoute, { replace: true });
             return;
           }
         } catch (error) {

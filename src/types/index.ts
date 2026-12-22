@@ -108,6 +108,8 @@ export interface Payment {
   paymentForMonth?: string | null;
   paymentForDate?: string | null;
   paymentForFromDate?: string | null;
+  /** Paid ahead of the work: settles job cards booked after its date. Never has a scope. */
+  isAdvance?: boolean;
   notes?: string;
   createdAt?: string;
 }

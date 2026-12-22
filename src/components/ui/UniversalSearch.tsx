@@ -241,7 +241,7 @@ export function UniversalSearch() {
   }, [query]);
 
   const openCard = (card: CardResult) => {
-    navigate(
+    void navigate(
       `/history?cardKey=${encodeURIComponent(card.key)}&date=${encodeURIComponent(card.date)}`
     );
     setOpen(false);
@@ -249,7 +249,7 @@ export function UniversalSearch() {
 
   const openCustomer = (customer: CustomerResult) => {
     const searchValue = customer.name || query.trim();
-    navigate(`/customers?customerId=${customer.id}&search=${encodeURIComponent(searchValue)}`);
+    void navigate(`/customers?customerId=${customer.id}&search=${encodeURIComponent(searchValue)}`);
     setOpen(false);
   };
 

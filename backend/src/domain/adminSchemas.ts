@@ -119,6 +119,7 @@ export const importLegacySchema = z.object({
         paymentForMonth: z.string().trim().max(20).optional(),
         paymentForDate: localDateSchema.optional(),
         paymentForFromDate: localDateSchema.optional(),
+        isAdvance: z.boolean().optional(),
         notes: z.string().max(1000).optional(),
       })
     )

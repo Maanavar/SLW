@@ -165,4 +165,45 @@ describe('payments CRUD', () => {
     expect(res.status).toBe(404);
     testPaymentId = 0;
   });
+
+  it('saves an advance, and turns it into an ordinary payment once it is given a month', async () => {
+    const created = await client.post('/api/payments').set('Cookie', sessionCookie)
+      .send({ customerId: testCustomerId, amount: 500, date: TEST_DATE, paymentMode: 'Cash', isAdvance: true });
+    expect(created.status).toBe(201);
+    expect(bodyOf(created).isAdvance).toBe(true);
+    const url = `/api/payments/${String(bodyOf(created).id)}`;
+
+    const edited = await client.put(url).set('Cookie', sessionCookie).send({ amount: 600 });
+    expect(bodyOf(edited).isAdvance).toBe(true);
+
+    const both = await client.put(url).set('Cookie', sessionCookie)
+      .send({ isAdvance: true, paymentForMonth: '2026-05' });
+    expect(both.status).toBe(400);
+
+    const scoped = await client.put(url).set('Cookie', sessionCookie).send({ paymentForMonth: '2026-05' });
+    expect(bodyOf(scoped)).toMatchObject({ isAdvance: false, paymentForMonth: '2026-05' });
+
+    const back = await client.put(url).set('Cookie', sessionCookie).send({
+      isAdvance: true, paymentForMonth: null, paymentForDate: null, paymentForFromDate: null,
+    });
+    expect(bodyOf(back)).toMatchObject({ isAdvance: true, paymentForMonth: null });
+
+    await client.delete(url).set('Cookie', sessionCookie);
+  });
+
+  it('refuses an advance tied to a month (400)', async () => {
+    const res = await client.post('/api/payments').set('Cookie', sessionCookie).send({
+      customerId: testCustomerId, amount: 500, date: TEST_DATE, paymentMode: 'Cash',
+      isAdvance: true, paymentForMonth: '2026-05',
+    });
+    expect(res.status).toBe(400);
+  });
+
+  it('refuses an undated advance on the customer (400) but still accepts other edits', async () => {
+    const url = `/api/customers/${testCustomerId}`;
+    const undated = await client.put(url).set('Cookie', sessionCookie).send({ advanceBalance: 100 });
+    expect(undated.status).toBe(400);
+    const other = await client.put(url).set('Cookie', sessionCookie).send({ advanceBalance: 0, notes: 'ok' });
+    expect(other.status).toBe(200);
+  });
 });

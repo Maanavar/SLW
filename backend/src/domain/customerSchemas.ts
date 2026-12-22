@@ -1,5 +1,6 @@
 import { z } from 'zod';
 import { CUSTOMER_TYPES } from './constants';
+import { toUpdateSchema } from './partialUpdate';
 
 export const createCustomerSchema = z.object({
   name: z.string().trim().min(1).max(120),
@@ -16,7 +17,7 @@ export const createCustomerSchema = z.object({
   isActive: z.boolean().default(true),
 });
 
-export const updateCustomerSchema = createCustomerSchema.partial();
+export const updateCustomerSchema = toUpdateSchema(createCustomerSchema);
 
 export type CreateCustomerInput = z.infer<typeof createCustomerSchema>;
 export type UpdateCustomerInput = z.infer<typeof updateCustomerSchema>;

@@ -109,7 +109,10 @@ export interface CollectionRecord {
   customerId: number;
   /** Job this money settles. `null` for voucher money no job in its scope could absorb. */
   jobId: number | null;
-  /** Date of the work being settled — use this to match collections against a period's revenue. */
+  /**
+   * Date of the work being settled — use this to match collections against a period's revenue.
+   * Money from an advance that settled later work keeps the advance's own date (see `fromAdvance`).
+   */
   creditDate: string;
   /** Date the cash physically arrived — use this for cash-flow reporting. */
   receivedDate: string;
@@ -121,6 +124,8 @@ export interface CollectionRecord {
   jobCardId?: string;
   paymentId?: number;
   notes?: string;
+  /** Advance money not used by any work dated on or before the day it was paid. */
+  fromAdvance?: boolean;
 }
 
 /** Money below this is rounding noise, not a real residue worth reporting. */
@@ -146,6 +151,10 @@ function scaleBreakdown(
  * settlements (`job.paidAmount`) — and this is the one place they are reconciled. Vouchers
  * are applied oldest-job-first within their own scope, never beyond a job's own bill, and
  * always on top of what the card already collected.
+ *
+ * An advance (`Payment.isAdvance`) also settles work booked after its date, once every other
+ * voucher has been applied. That money stays credited on the day it was paid: moving it to the
+ * later job's date would change balances already reported for the months in between.
  *
  * Each record keeps both dates because they answer different questions. "How much did this
  * month's work bring in?" is `creditDate`; "how much cash came through the door on the 14th?"
@@ -241,16 +250,19 @@ function allocateCollections(jobs: Job[], payments: Payment[]): VoucherAllocatio
 
   const ordered = [...payments].sort((a, b) => a.date.localeCompare(b.date) || a.id - b.id);
 
-  ordered.forEach((payment) => {
+  /** Applies `available` to the customer's jobs in `range`, oldest first; returns what is left. */
+  const settleJobs = (
+    payment: Payment,
+    range: PeriodRange,
+    available: number,
+    advanceDate?: string
+  ): number => {
     const total = Number(payment.amount) || 0;
-    if (total <= 0) return;
-
-    const range = getPaymentJobAllocationRange(payment);
     const candidates = (jobsByCustomer.get(payment.customerId) || []).filter(
       (job) => job.date >= range.from && job.date <= range.to
     );
 
-    let remaining = total;
+    let remaining = available;
     for (const job of candidates) {
       if (remaining <= ALLOCATION_EPSILON) break;
       const currentPaid = paidByJobId.get(job.id) || 0;
@@ -264,7 +276,7 @@ function allocateCollections(jobs: Job[], payments: Payment[]): VoucherAllocatio
       records.push({
         customerId: payment.customerId,
         jobId: job.id,
-        creditDate: job.date,
+        creditDate: advanceDate ?? job.date,
         receivedDate: payment.date,
         amount: applied,
         paymentMode: payment.paymentMode,
@@ -273,28 +285,60 @@ function allocateCollections(jobs: Job[], payments: Payment[]): VoucherAllocatio
         jobCardId: job.jobCardId || `LEGACY-${job.id}`,
         paymentId: payment.id,
         notes: payment.notes,
+        ...(advanceDate && { fromAdvance: true }),
       });
     }
+    return remaining;
+  };
 
+  const recordUnapplied = (payment: Payment, remaining: number, creditDate: string) => {
     // Genuine overpayment: credited once, at the end of its own scope, so the split
     // across periods still adds up to the money actually received.
     if (remaining > ALLOCATION_EPSILON) {
       records.push({
         customerId: payment.customerId,
         jobId: null,
-        creditDate: range.to,
+        creditDate,
         receivedDate: payment.date,
         amount: remaining,
         paymentMode: payment.paymentMode,
-        breakdown: scaleBreakdown(payment.breakdown, remaining / total),
+        breakdown: scaleBreakdown(payment.breakdown, remaining / Number(payment.amount)),
         source: 'Payment Voucher',
         paymentId: payment.id,
         notes: payment.notes,
+        ...(payment.isAdvance && { fromAdvance: true }),
       });
     }
+  };
+
+  const unusedAdvances: Array<{ payment: Payment; remaining: number }> = [];
+
+  ordered.forEach((payment) => {
+    const total = Number(payment.amount) || 0;
+    if (total <= 0) return;
+
+    const range = getPaymentJobAllocationRange(payment);
+    const remaining = settleJobs(payment, range, total);
+    if (payment.isAdvance) unusedAdvances.push({ payment, remaining });
+    else recordUnapplied(payment, remaining, range.to);
+  });
+
+  unusedAdvances.forEach(({ payment, remaining }) => {
+    const later = { from: payment.date, to: '9999-12-31' };
+    recordUnapplied(payment, settleJobs(payment, later, remaining, payment.date), payment.date);
   });
 
   return { paidByJobId, records };
+}
+
+/** Advance money per customer that no job card has used yet. */
+export function getUnusedAdvances(jobs: Job[], payments: Payment[]): Map<number, number> {
+  const unused = new Map<number, number>();
+  buildCollectionRecords(jobs, payments).forEach((record) => {
+    if (!record.fromAdvance || record.jobId !== null) return;
+    unused.set(record.customerId, (unused.get(record.customerId) || 0) + record.amount);
+  });
+  return unused;
 }
 
 export function calculateVoucherAwareJobOutstanding(
