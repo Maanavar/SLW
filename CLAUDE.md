@@ -346,6 +346,8 @@ both exclude it, and `RevenueMetrics.agentTds` exists so the P&L still foots.
   shows a strip saying so.
 - If the first load cannot reach the server, saving is refused (`savesLocally`) and a Retry banner is
   shown. A local save used to report success and was wiped by the next load.
+- `scripts/set-password-prod.ps1` changes the live login password and signs out every device; the app
+  itself has no password screen.
 - A backup of an empty database never expires older backups. A day missed because the PC was off is
   made up at the next start (`runMissedBackup`).
 
