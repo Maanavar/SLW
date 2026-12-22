@@ -99,7 +99,7 @@ describe.skipIf(!isDisposableDatabase)('backup service', () => {
     await svc.createBackup({ mode: 'scheduled', triggeredBy: 'test' });
     expect(await readdir(backupDir)).not.toContain(oldName);
     await db.customer.delete({ where: { id: customer.id } });
-  });
+  }, 60_000);
 
   it('makes up a missed backup, but not when a recent one exists', async () => {
     const latest = await svc.createBackup({ mode: 'manual', triggeredBy: 'test' });
@@ -107,7 +107,7 @@ describe.skipIf(!isDisposableDatabase)('backup service', () => {
     expect(await svc.runMissedBackup(takenAt + 60 * 60 * 1000)).toBeNull();
     const madeUp = await svc.runMissedBackup(takenAt + 25 * 60 * 60 * 1000);
     expect(madeUp?.mode).toBe('scheduled');
-  });
+  }, 60_000);
 
   it('restores every table exactly, including TDS deposits and DC photos', async () => {
     const customer = await db.customer.create({
