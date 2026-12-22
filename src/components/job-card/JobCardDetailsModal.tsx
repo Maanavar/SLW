@@ -7,11 +7,12 @@ import {
   isDcApplicableCustomer,
 } from '@/lib/jobUtils';
 import { useWorkTypesQuery } from '@/hooks/useWorkTypesQuery';
-import { useJobCardPhotoQuery } from '@/hooks/useJobCardPhotoQuery';
+import { useJobCardPhotoQuery, useSaveJobCardPhotoMutation } from '@/hooks/useJobCardPhotoQuery';
+import { useToast } from '@/hooks/useToast';
 import { isRmpCustomer } from '@/constants/customers';
-import { photoDataUrl } from '@/lib/imageUtils';
+import { photoDataUrl, preparePhotoForUpload } from '@/lib/imageUtils';
 import { DcPhotoViewer } from './DcPhotoViewer';
-import { useState } from 'react';
+import { useRef, useState } from 'react';
 import type { Customer, Job } from '@/types';
 import './JobCardDetailsModal.css';
 
@@ -42,6 +43,9 @@ export function JobCardDetailsModal({
 }: JobCardDetailsModalProps) {
   const { data: workTypes = [] } = useWorkTypesQuery();
   const [isDcPhotoOpen, setIsDcPhotoOpen] = useState(false);
+  const photoInputRef = useRef<HTMLInputElement>(null);
+  const savePhotoMutation = useSaveJobCardPhotoMutation();
+  const toast = useToast();
 
   const sortedJobs =
     jobs?.length
@@ -57,6 +61,21 @@ export function JobCardDetailsModal({
   const photoQuery = useJobCardPhotoQuery(primary?.jobCardId ?? null, isOpen && isRmpCard);
   const dcPhoto = photoQuery.data?.photo ?? null;
   const dcPhotoSrc = dcPhoto ? photoDataUrl(dcPhoto.mimeType, dcPhoto.dataBase64) : null;
+  const canAddPhoto = isRmpCard && Boolean(primary?.jobCardId) && photoQuery.isSuccess;
+
+  const handlePhotoFile = async (file: File) => {
+    const jobCardId = primary?.jobCardId;
+    if (!jobCardId) return;
+    if (dcPhoto && !window.confirm('Replace the DC photo on this card? The old photo will be lost.')) return;
+    try {
+      const { mediaType, dataBase64 } = await preparePhotoForUpload(file);
+      await savePhotoMutation.mutateAsync({ jobCardId, photo: { mediaType, dataBase64 } });
+      toast.success('DC photo saved', `Photo added to job card ${jobCardId}`);
+    } catch (error) {
+      toast.error('DC photo not saved', error instanceof Error ? error.message : 'Please try again.');
+    }
+  };
+
   const payment = getJobCardPaymentSummary(sortedJobs);
   const totalAmount     = sortedJobs.reduce((s, j) => s + (Number(j.amount) || 0), 0);
   const totalCommission = sortedJobs.reduce((s, j) => s + (Number(j.commissionAmount) || 0), 0);
@@ -183,10 +202,36 @@ export function JobCardDetailsModal({
                 {primary.dcDate   && <span>Date: <strong>{fmtDate(primary.dcDate)}</strong></span>}
                 {primary.vehicleNo && <span>Vehicle: <strong>{primary.vehicleNo}</strong></span>}
                 {primary.dcApproval && <span className="jcd-dc-exempt">DC-Exempt</span>}
-                {dcPhotoSrc && (
-                  <button type="button" className="jcd-btn-dc-photo" onClick={() => setIsDcPhotoOpen(true)}>
-                    View DC photo
-                  </button>
+                {isRmpCard && (
+                  <div className="jcd-dc-photo-actions">
+                    {photoQuery.isError && <span className="jcd-dc-photo-error">DC photo could not be loaded</span>}
+                    {dcPhotoSrc && (
+                      <button type="button" className="jcd-btn-dc-photo" onClick={() => setIsDcPhotoOpen(true)}>
+                        View DC photo
+                      </button>
+                    )}
+                    {canAddPhoto && (
+                      <button
+                        type="button"
+                        className="jcd-btn-dc-photo"
+                        onClick={() => photoInputRef.current?.click()}
+                        disabled={savePhotoMutation.isPending}
+                      >
+                        {savePhotoMutation.isPending ? 'Saving photo…' : dcPhotoSrc ? 'Replace' : 'Add DC photo'}
+                      </button>
+                    )}
+                    <input
+                      ref={photoInputRef}
+                      type="file"
+                      accept="image/*"
+                      hidden
+                      onChange={(e) => {
+                        const file = e.target.files?.[0];
+                        e.target.value = '';
+                        if (file) void handlePhotoFile(file);
+                      }}
+                    />
+                  </div>
                 )}
               </div>
             </div>

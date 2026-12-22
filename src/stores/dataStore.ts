@@ -10,6 +10,7 @@ import { JOBS_KEY } from '@/hooks/useJobsQuery';
 import { PAYMENTS_KEY } from '@/hooks/usePaymentsQuery';
 import { EXPENSES_KEY } from '@/hooks/useExpensesQuery';
 import { defaultCustomers, defaultWorkTypes, defaultCommissionWorkers } from '@/lib/seedData';
+import { savesLocally } from '@/lib/offlineGuard';
 import { getLocalDateString } from '@/lib/dateUtils';
 import { apiClient } from '@/lib/apiClient';
 import { normalizeCustomers } from '@/lib/customerRules';
@@ -227,7 +228,8 @@ export const useDataStore = create<DataStore>()(
           return;
         }
 
-        set({ isLoading: true, syncError: null });
+        // The last error stays up until a load succeeds, so the warning does not flicker on Retry.
+        set({ isLoading: true });
         try {
           const legacy = loadLegacySnapshot();
 
@@ -456,7 +458,7 @@ export const useDataStore = create<DataStore>()(
       },
 
       addCustomer: async (customer) => {
-        if (!get().backendConnected) {
+        if (savesLocally(get().backendConnected)) {
           const newCustomer: Customer = {
             ...customer,
             id: getNextId(get().customers),
@@ -473,7 +475,7 @@ export const useDataStore = create<DataStore>()(
       },
 
       updateCustomer: async (id, updates) => {
-        if (!get().backendConnected) {
+        if (savesLocally(get().backendConnected)) {
           const existing = get().customers.find((c) => c.id === id);
           if (!existing) throw new Error('Customer not found');
           const updated = { ...existing, ...updates };
@@ -492,7 +494,7 @@ export const useDataStore = create<DataStore>()(
       },
 
       deleteCustomer: async (id) => {
-        if (!get().backendConnected) {
+        if (savesLocally(get().backendConnected)) {
           set((state) => ({
             customers: state.customers.filter((c) => c.id !== id),
           }));
@@ -510,7 +512,7 @@ export const useDataStore = create<DataStore>()(
       getActiveCustomers: () => get().customers.filter((c) => c.isActive !== false),
 
       addWorkType: async (workType) => {
-        if (!get().backendConnected) {
+        if (savesLocally(get().backendConnected)) {
           const newWorkType: WorkType = {
             ...workType,
             id: getNextId(get().workTypes),
@@ -527,7 +529,7 @@ export const useDataStore = create<DataStore>()(
       },
 
       updateWorkType: async (id, updates) => {
-        if (!get().backendConnected) {
+        if (savesLocally(get().backendConnected)) {
           const existing = get().workTypes.find((wt) => wt.id === id);
           if (!existing) throw new Error('Work type not found');
           const updated = { ...existing, ...updates };
@@ -546,7 +548,7 @@ export const useDataStore = create<DataStore>()(
       },
 
       deleteWorkType: async (id) => {
-        if (!get().backendConnected) {
+        if (savesLocally(get().backendConnected)) {
           set((state) => ({
             workTypes: state.workTypes.filter((wt) => wt.id !== id),
           }));
@@ -564,7 +566,7 @@ export const useDataStore = create<DataStore>()(
       getActiveWorkTypes: () => get().workTypes.filter((wt) => wt.isActive !== false),
 
       addJob: async (job) => {
-        if (!get().backendConnected) {
+        if (savesLocally(get().backendConnected)) {
           const newJob: Job = {
             ...job,
             id: getNextId(get().jobs),
@@ -586,7 +588,7 @@ export const useDataStore = create<DataStore>()(
           return [];
         }
 
-        if (!get().backendConnected) {
+        if (savesLocally(get().backendConnected)) {
           let nextId = getNextId(get().jobs);
           const created = jobs.map((job) => {
             const mapped: Job = {
@@ -609,7 +611,7 @@ export const useDataStore = create<DataStore>()(
       },
 
       updateJob: async (id, updates) => {
-        if (!get().backendConnected) {
+        if (savesLocally(get().backendConnected)) {
           const existing = get().jobs.find((j) => j.id === id);
           if (!existing) throw new Error('Job not found');
           const updated = { ...existing, ...updates };
@@ -628,7 +630,7 @@ export const useDataStore = create<DataStore>()(
       },
 
       deleteJob: async (id) => {
-        if (!get().backendConnected) {
+        if (savesLocally(get().backendConnected)) {
           set((state) => ({
             jobs: state.jobs.filter((j) => j.id !== id),
           }));
@@ -646,7 +648,7 @@ export const useDataStore = create<DataStore>()(
       getCustomerJobs: (customerId) => get().jobs.filter((j) => j.customerId === customerId),
 
       clearAllJobs: async () => {
-        if (!get().backendConnected) {
+        if (savesLocally(get().backendConnected)) {
           set({ jobs: [] });
           return;
         }
@@ -656,7 +658,7 @@ export const useDataStore = create<DataStore>()(
       },
 
       addPayment: async (payment) => {
-        if (!get().backendConnected) {
+        if (savesLocally(get().backendConnected)) {
           const newPayment: Payment = {
             ...payment,
             id: getNextId(get().payments),
@@ -674,7 +676,7 @@ export const useDataStore = create<DataStore>()(
       },
 
       updatePayment: async (id, updates) => {
-        if (!get().backendConnected) {
+        if (savesLocally(get().backendConnected)) {
           const existing = get().payments.find((p) => p.id === id);
           if (!existing) throw new Error('Payment not found');
           const updated = { ...existing, ...updates };
@@ -693,7 +695,7 @@ export const useDataStore = create<DataStore>()(
       },
 
       deletePayment: async (id) => {
-        if (!get().backendConnected) {
+        if (savesLocally(get().backendConnected)) {
           set((state) => ({
             payments: state.payments.filter((p) => p.id !== id),
           }));
@@ -712,7 +714,7 @@ export const useDataStore = create<DataStore>()(
         get().payments.filter((p) => p.customerId === customerId),
 
       addExpense: async (expense) => {
-        if (!get().backendConnected) {
+        if (savesLocally(get().backendConnected)) {
           const newExpense: Expense = {
             ...expense,
             id: getNextId(get().expenses),
@@ -729,7 +731,7 @@ export const useDataStore = create<DataStore>()(
       },
 
       updateExpense: async (id, updates) => {
-        if (!get().backendConnected) {
+        if (savesLocally(get().backendConnected)) {
           const existing = get().expenses.find((e) => e.id === id);
           if (!existing) throw new Error('Expense not found');
           const updated = { ...existing, ...updates };
@@ -748,7 +750,7 @@ export const useDataStore = create<DataStore>()(
       },
 
       deleteExpense: async (id) => {
-        if (!get().backendConnected) {
+        if (savesLocally(get().backendConnected)) {
           set((state) => ({
             expenses: state.expenses.filter((e) => e.id !== id),
           }));
@@ -826,7 +828,7 @@ export const useDataStore = create<DataStore>()(
       getCategories: () => get().categories,
 
       addCommissionWorker: async (worker) => {
-        if (!get().backendConnected) {
+        if (savesLocally(get().backendConnected)) {
           const newWorker: CommissionWorker = {
             ...worker,
             id: getNextId(get().commissionWorkers),
@@ -843,7 +845,7 @@ export const useDataStore = create<DataStore>()(
       },
 
       updateCommissionWorker: async (id, updates) => {
-        if (!get().backendConnected) {
+        if (savesLocally(get().backendConnected)) {
           const existing = get().commissionWorkers.find((w) => w.id === id);
           if (!existing) throw new Error('Commission worker not found');
           const updated = { ...existing, ...updates };
@@ -862,7 +864,7 @@ export const useDataStore = create<DataStore>()(
       },
 
       deleteCommissionWorker: async (id) => {
-        if (!get().backendConnected) {
+        if (savesLocally(get().backendConnected)) {
           set((state) => ({
             commissionWorkers: state.commissionWorkers.filter((w) => w.id !== id),
           }));
@@ -880,7 +882,7 @@ export const useDataStore = create<DataStore>()(
         get().commissionWorkers.filter((w) => w.customerId === customerId),
 
       addCommissionPayment: async (payment) => {
-        if (!get().backendConnected) {
+        if (savesLocally(get().backendConnected)) {
           const newPayment: CommissionPayment = {
             ...payment,
             id: getNextId(get().commissionPayments),
@@ -897,7 +899,7 @@ export const useDataStore = create<DataStore>()(
       },
 
       updateCommissionPayment: async (id, updates) => {
-        if (!get().backendConnected) {
+        if (savesLocally(get().backendConnected)) {
           const existing = get().commissionPayments.find((p) => p.id === id);
           if (!existing) throw new Error('Commission payment not found');
           const updated = { ...existing, ...updates };
@@ -916,7 +918,7 @@ export const useDataStore = create<DataStore>()(
       },
 
       deleteCommissionPayment: async (id) => {
-        if (!get().backendConnected) {
+        if (savesLocally(get().backendConnected)) {
           set((state) => ({
             commissionPayments: state.commissionPayments.filter((p) => p.id !== id),
           }));

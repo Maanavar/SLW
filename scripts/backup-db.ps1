@@ -49,7 +49,8 @@ Write-Host "Backup saved: $backupFile ($sizeMB MB)" -ForegroundColor Green
 
 # Delete backups older than KEEP_DAYS
 $cutoff = (Get-Date).AddDays(-$KEEP_DAYS)
-$old = Get-ChildItem $BACKUP_DIR -Filter "slw_*.sql" | Where-Object { $_.LastWriteTime -lt $cutoff }
+# "slw_*.sql" also matches production dumps (slw_prod_*), which have their own, longer retention.
+$old = Get-ChildItem $BACKUP_DIR -Filter "slw_*.sql" | Where-Object { $_.Name -notlike "slw_prod_*" -and $_.LastWriteTime -lt $cutoff }
 if ($old) {
     $old | Remove-Item
     Write-Host "Cleaned up $($old.Count) old backup(s) (older than $KEEP_DAYS days)." -ForegroundColor Yellow

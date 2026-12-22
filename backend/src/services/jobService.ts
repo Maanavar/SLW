@@ -4,6 +4,7 @@ import { cacheGet, cacheSet, cacheInvalidatePrefix } from '../lib/cache';
 import {
   assertAgentDeductionsWithinAmount,
   assertJobNotAfterDcDate,
+  assertRmpHandlerPresent,
   normalizeJobMoney,
 } from '../domain/jobRules';
 import type { CreateJobInput, UpdateJobInput } from '../domain/jobSchemas';
@@ -195,6 +196,7 @@ export async function createJob(payload: CreateJobInput, actor: ActorContext) {
       db: tx,
     });
     if (isRmpCustomerRecord(customer)) {
+      assertRmpHandlerPresent(payload.rmpHandler);
       assertJobNotAfterDcDate(payload.date, payload.dcDate);
     }
     await assertWorkerBelongsToCustomer(tx, payload.commissionWorkerId, payload.customerId);
@@ -277,6 +279,7 @@ export async function createJobsBulk(jobs: CreateJobInput[], actor: ActorContext
         );
       }
       if (isRmpCustomerRecord(customer)) {
+        assertRmpHandlerPresent(job.rmpHandler);
         assertJobNotAfterDcDate(job.date, job.dcDate);
       }
     });

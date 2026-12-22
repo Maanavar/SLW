@@ -21,8 +21,8 @@ function rawScan(overrides: Partial<Parameters<typeof normalizeScanOutput>[0]> =
 
 describe('normalizeVehicleNo', () => {
   it('formats registration numbers with spaces', () => {
-    expect(normalizeVehicleNo('tn39cd2866')).toEqual({ value: 'TN 39 CD 2866', valid: true });
-    expect(normalizeVehicleNo('TN-94-J-0777')).toEqual({ value: 'TN 94 J 0777', valid: true });
+    expect(normalizeVehicleNo('tn39cd2866')).toEqual({ value: 'TN39CD2866', valid: true });
+    expect(normalizeVehicleNo('TN-94-J-0777')).toEqual({ value: 'TN94J0777', valid: true });
   });
 
   it('flags text that does not look like a registration number', () => {
@@ -40,7 +40,7 @@ describe('normalizeScanOutput', () => {
     expect(result).toMatchObject({
       dcNo: '1101',
       date: '2026-11-30',
-      vehicleNo: 'TN 39 CD 2866',
+      vehicleNo: 'TN39CD2866',
       roNo: '45894018',
       handler: 'Bhai',
       uncertainFields: [],

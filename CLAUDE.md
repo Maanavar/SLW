@@ -331,8 +331,23 @@ both exclude it, and `RevenueMetrics.agentTds` exists so the P&L still foots.
 - **One DC number per date:** RMP may reuse a DC number on a different date, never on the same
   date (`rmpDcService.ts`). Checked on create, and on update only when the DC no/date changes.
 - **Job date may be earlier than the DC date, never later** (checked on new RMP cards).
-- DC photos are stored for new RMP job cards only (`JobCardPhoto`), and removed when the last
-  job of the card is deleted.
+- DC photos are stored for RMP job cards only (`JobCardPhoto`), and removed when the last job of the
+  card is deleted. A photo is kept even when reading it fails, and can be added or replaced later from
+  the job card details window (refused for a locked month).
+- **A handler is required on every new RMP card**, agent work included (`assertRmpHandlerPresent`).
+- Vehicle numbers are stored without spaces (`TN39CD2866`); search with `vehicleNoMatches`.
+- When editing, send cleared DC fields as `null` (`buildDcUpdateFields`). `undefined` drops out of the
+  JSON body and the old value stays.
+
+## Live and practice copies
+
+- The live books are the production stack (`npm run prod:up`, database `slw_prod`), opened at
+  `https://localhost` or the PC's LAN address. `npm run dev` uses `slw_local`, a practice copy, and
+  shows a strip saying so.
+- If the first load cannot reach the server, saving is refused (`savesLocally`) and a Retry banner is
+  shown. A local save used to report success and was wiped by the next load.
+- A backup of an empty database never expires older backups. A day missed because the PC was off is
+  made up at the next start (`runMissedBackup`).
 
 ## Month locking
 
@@ -354,7 +369,7 @@ both exclude it, and `RevenueMetrics.agentTds` exists so the P&L still foots.
 - A card settlement (`paidAmount`) cannot exceed `amount + commissionAmount` when it is being set;
   `paymentStatus` is derived from it. A bill can still be lowered under an existing settlement.
 - A commission worker must exist and belong to the job's customer (checked when set or changed).
-- RMP: job date may not be later than the DC date (create/bulk). Bill-no and DC-no uniqueness is
+- RMP: a handler is required, and the job date may not be later than the DC date (create/bulk). Bill-no and DC-no uniqueness is
   checked and written under one Postgres advisory lock, so simultaneous saves cannot both pass.
 
 ## Payment rules enforced by the server (`domain/paymentRules.ts`)

@@ -63,6 +63,13 @@ export function assertAgentDeductionsWithinAmount(
   }
 }
 
+/** Bill series, Records filters and handler invoices all key off the handler. */
+export function assertRmpHandlerPresent(rmpHandler: string | null | undefined): void {
+  if (!rmpHandler) {
+    throw new HttpError(400, 'Pick the RMP handler (Bhai, Raja or Boopathy) for this job card.');
+  }
+}
+
 /** A Ramani Motors job may be dated on or before its DC date, never after it. */
 export function assertJobNotAfterDcDate(jobDate: string, dcDate: string | null | undefined): void {
   if (dcDate && jobDate > dcDate) {

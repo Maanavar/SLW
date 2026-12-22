@@ -5,6 +5,7 @@ import { useDataStore } from '@/stores/dataStore';
 import { SearchableSelect } from '@/components/ui/SearchableSelect';
 import { QuantityStepper } from '@/components/ui/QuantityStepper';
 import { type WorkType, type CommissionWorker } from '@/types';
+import { isPristineJobLine } from './jobFormUtils';
 import './JobLine.css';
 
 export interface JobLineState {
@@ -129,7 +130,8 @@ export function JobLine({
           placeholder="0"
           step="0.01"
           min="0"
-          required
+          // The form adds a blank line after each finished one and drops it on save.
+          required={!isPristineJobLine(line)}
         />
         {suggestedAmount !== '0' && (
           <button type="button" className="wl-suggest" onClick={handleApplySuggestedAmount}>

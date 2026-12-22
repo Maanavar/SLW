@@ -274,8 +274,24 @@
 
 .jcd-btn-edit:hover { opacity: 0.9; }
 
-.jcd-btn-dc-photo {
+.jcd-dc-photo-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
   margin-left: auto;
+}
+
+.jcd-dc-photo-error {
+  color: var(--red, #c0392b);
+  font-size: 12px;
+}
+
+.jcd-btn-dc-photo:disabled {
+  opacity: 0.6;
+  cursor: default;
+}
+
+.jcd-btn-dc-photo {
   padding: 3px 10px;
   border: 1px solid var(--accent-border);
   border-radius: 6px;

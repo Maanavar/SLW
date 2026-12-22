@@ -29,6 +29,7 @@ import {
   getJobCardPaymentSummary,
   getJobWorkerCommissionExpense,
   isAgentWorkJob,
+  vehicleNoMatches,
 } from '@/lib/jobUtils';
 import type { PaymentBreakdown } from '@/components/ui/StatCard';
 import { StatusBadge } from '@/components/ui/Badge';
@@ -544,7 +545,11 @@ export function RecordsScreen() {
           const dcQuery = dcSearch.trim().toLowerCase();
           if (
             dcQuery &&
-            !group.jobs.some((job) => (job.dcNo || '').toLowerCase().includes(dcQuery))
+            !group.jobs.some(
+              (job) =>
+                (job.dcNo || '').toLowerCase().includes(dcQuery) ||
+                vehicleNoMatches(job.vehicleNo, dcQuery)
+            )
           ) {
             return false;
           }
@@ -1510,7 +1515,7 @@ tbody tr:last-child td{border-bottom:none}
         </div>
         <div className="records-header-actions">
           <div className="records-header-filters">
-            <label className="records-dc-search" aria-label="Search by DC number">
+            <label className="records-dc-search" aria-label="Search by DC or vehicle number">
               <svg
                 width="13"
                 height="13"
@@ -1526,10 +1531,10 @@ tbody tr:last-child td{border-bottom:none}
               <input
                 type="text"
                 className="records-dc-input"
-                placeholder="DC No..."
+                placeholder="DC or vehicle no..."
                 value={dcSearch}
                 onChange={(e) => setDcSearch(e.target.value)}
-                aria-label="Search by DC number"
+                aria-label="Search by DC or vehicle number"
               />
               {dcSearch && (
                 <button

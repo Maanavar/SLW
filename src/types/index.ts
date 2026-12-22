@@ -67,9 +67,9 @@ export interface Job {
   billNo?: string;
   notes?: string;
   // DC Fields
-  dcNo?: string;
-  vehicleNo?: string;
-  dcDate?: string;
+  dcNo?: string | null;
+  vehicleNo?: string | null;
+  dcDate?: string | null;
   dcApproval?: boolean;
   // RMP handler tag (Bhai = people vehicles, Raja = commercial vehicles)
   rmpHandler?: RmpHandler | null;

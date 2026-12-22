@@ -34,6 +34,7 @@ import { describeBillNoJump } from '@/lib/billNoUtils';
 import { groupJobsByCard } from '@/lib/reportUtils';
 import { buildCollectionRecords } from '@/lib/customerBalanceUtils';
 import {
+  buildDcUpdateFields,
   getJobCardPaymentSummary,
   getPaymentStatusFromAmounts,
   isDcApplicableCustomer,
@@ -88,6 +89,8 @@ function createEmptyJobLine(): JobLineState {
     commissionWorker: null,
   };
 }
+
+const SAVE_AND_NEXT = 'save-and-next';
 
 const SCAN_FIELD_LABELS: Record<RmpBillScanField, string> = {
   dcNo: 'DC no',
@@ -153,6 +156,7 @@ export function JobForm() {
   const [scanReview, setScanReview] = useState<RmpBillScanResult | null>(null);
   const [isScanPhotoOpen, setIsScanPhotoOpen] = useState(false);
   const scanInputRef = useRef<HTMLInputElement>(null);
+  const formTopRef = useRef<HTMLFormElement>(null);
   const scanMutation = useScanRmpBillMutation();
   const [scanError, setScanError] = useState<string | null>(null);
   const savePhotoMutation = useSaveJobCardPhotoMutation();
@@ -294,6 +298,13 @@ export function JobForm() {
       setAgentTdsAmount('');
     }
   }, [showAgentFlowFields]);
+
+  const submitDisabled =
+    !selectedCustomer ||
+    isSubmitting ||
+    // A read that finishes after the save would fill the next card with this slip's details.
+    scanMutation.isPending ||
+    (useWorkerCommission && sortedCommissionWorkers.length === 0);
 
   const totalAmount = jobLines.reduce((sum, line) => sum + (parseFloat(line.amount) || 0), 0);
   const totalCommission = useWorkerCommission ? (parseFloat(cardTotalCommission) || 0) : 0;
@@ -477,8 +488,37 @@ export function JobForm() {
     });
   };
 
+  // Everything on the card except the customer and the job date.
+  const clearCardFields = () => {
+    setJobLines([createEmptyJobLine()]);
+    setWorkMode('Workshop');
+    setPaymentIntent('later');
+    setPaymentMode('Cash');
+    setPaidAmount('');
+    setDcNo('');
+    setBillNo('');
+    setVehicleNo('');
+    setDcDate('');
+    setDcApproval(false);
+    setRmpHandler(null);
+    setScannedPhoto(null);
+    setScanReview(null);
+    setScanError(null);
+    setJobFlowType('slw_work');
+    setExternalDc(false);
+    setAgentName('');
+    setAgentCommissionAmount('');
+    setAgentTdsAmount('');
+    setNotes('');
+    setCardCommissionWorker(null);
+    setCardTotalCommission('');
+    setSelectedCardKey(null);
+  };
+
   const handleSubmit = async (e: FormEvent) => {
     e.preventDefault();
+    const submitter = (e.nativeEvent as SubmitEvent).submitter;
+    const startNextRmpCard = submitter?.getAttribute('value') === SAVE_AND_NEXT;
     const linesForSubmit = [...jobLines];
     while (
       linesForSubmit.length > 1 &&
@@ -570,6 +610,11 @@ export function JobForm() {
       return;
     }
 
+    if (showRmpHandlerField && !rmpHandler) {
+      toast.error('Error', 'Pick the RMP handler');
+      return;
+    }
+
     if (showDcFields && !dcNo.trim() && !dcApproval) {
       toast.error('Error', 'For DC customers, enter DC Number or mark DC waived');
       return;
@@ -655,16 +700,17 @@ export function JobForm() {
           paidAmount: paymentIntent === 'now' ? (paidAllocations[index] || 0) : 0,
           workMode,
           isSpotWork: workMode === 'Spot',
-          notes: notes.trim() || undefined,
+          notes: notes.trim(),
           jobCardId: baseCardId || undefined,
           jobCardLine: index + 1,
           billNo: showBillNoField ? billNo.trim() : undefined,
-          ...(showDcFields && {
-            dcNo: dcNo || undefined,
-            vehicleNo: showVehicleNoField ? vehicleNo || undefined : undefined,
-            dcDate: dcDate || undefined,
-            dcApproval: dcApproval || undefined,
-          }),
+          ...(showDcFields &&
+            buildDcUpdateFields({
+              dcNo,
+              vehicleNo: showVehicleNoField ? vehicleNo : '',
+              dcDate,
+              dcApproval,
+            })),
           rmpHandler: showRmpHandlerField ? rmpHandler : null,
           jobFlowType,
           externalDc: useAgentCommission ? externalDc : false,
@@ -773,30 +819,15 @@ export function JobForm() {
         }
       }
 
-      // Reset form (keep current date per design spec)
-      setSelectedCustomer(null);
-      setJobLines([createEmptyJobLine()]);
-      setWorkMode('Workshop');
-      setPaymentIntent('later');
-      setPaymentMode('Cash');
-      setPaidAmount('');
-      setDcNo('');
-      setBillNo('');
-      setVehicleNo('');
-      setDcDate('');
-      setDcApproval(false);
-      setRmpHandler(null);
-      setScannedPhoto(null);
-      setScanReview(null);
-      setJobFlowType('slw_work');
-      setExternalDc(false);
-      setAgentName('');
-      setAgentCommissionAmount('');
-      setAgentTdsAmount('');
-      setNotes('');
-      setCardCommissionWorker(null);
-      setCardTotalCommission('');
-      setSelectedCardKey(null);
+      // The job date stays as it was, per the design spec.
+      clearCardFields();
+      if (startNextRmpCard) {
+        // The customer has not changed, so the effect that seeds the DC date will not run again.
+        setDcDate(jobDate);
+        formTopRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+      } else {
+        setSelectedCustomer(null);
+      }
     } catch (error) {
       console.error('Error saving job:', error);
       const msg = error instanceof Error ? error.message : null;
@@ -840,14 +871,18 @@ export function JobForm() {
 
   const handleScanFile = async (file: File) => {
     setScanError(null);
+    let photoKept = false;
     try {
       const photo = await preparePhotoForUpload(file);
+      // Kept before reading: if the read fails, the photo still belongs on the card.
+      setScannedPhoto(photo);
+      setScanReview(null);
+      photoKept = true;
       const scan = await scanMutation.mutateAsync({
         mediaType: photo.mediaType,
         dataBase64: photo.dataBase64,
       });
       applyScanResult(scan);
-      setScannedPhoto(photo);
       setScanReview(scan);
       if (scan.source === 'offline') {
         if (scan.dcNo) {
@@ -866,7 +901,10 @@ export function JobForm() {
     } catch (error) {
       const msg = error instanceof Error ? error.message : 'Please try again.';
       setScanError(msg);
-      toast.error('Could not read the DC', msg);
+      toast.error(
+        'Could not read the DC',
+        photoKept ? `The photo is kept with this card; type the details by hand. (${msg})` : msg
+      );
     }
   };
 
@@ -875,6 +913,7 @@ export function JobForm() {
     if (!cardToEdit) return;
     setScannedPhoto(null);
     setScanReview(null);
+    setScanError(null);
 
     const editCustomer = getCustomer(cardToEdit.primary.customerId) || null;
     const editWorkers = editCustomer ? getCommissionWorkersForCustomer(editCustomer.id) : [];
@@ -940,12 +979,10 @@ export function JobForm() {
     }
     setCardTotalCommission(String(firstJob.commissionAmount || 0));
 
-    if (cardToEdit.primary.dcNo || cardToEdit.primary.dcApproval) {
-      setDcNo(cardToEdit.primary.dcNo || '');
-      setVehicleNo(cardToEdit.primary.vehicleNo || '');
-      setDcDate(cardToEdit.primary.dcDate || '');
-      setDcApproval(cardToEdit.primary.dcApproval || false);
-    }
+    setDcNo(cardToEdit.primary.dcNo || '');
+    setVehicleNo(cardToEdit.primary.vehicleNo || '');
+    setDcDate(cardToEdit.primary.dcDate || '');
+    setDcApproval(cardToEdit.primary.dcApproval || false);
 
     if (cardToEdit.primary.rmpHandler) {
       setRmpHandler(cardToEdit.primary.rmpHandler as RmpHandler);
@@ -1092,31 +1129,11 @@ export function JobForm() {
 
   const handleReset = () => {
     setSelectedCustomer(null);
-    setJobLines([createEmptyJobLine()]);
-    setWorkMode('Workshop');
-    setPaymentIntent('later');
-    setPaymentMode('Cash');
-    setPaidAmount('');
-    setDcNo('');
-    setBillNo('');
-    setVehicleNo('');
-    setDcDate('');
-    setDcApproval(false);
-    setRmpHandler(null);
-    setScannedPhoto(null);
-    setScanReview(null);
-    setJobFlowType('slw_work');
-    setAgentName('');
-    setAgentCommissionAmount('');
-    setAgentTdsAmount('');
-    setNotes('');
-    setCardCommissionWorker(null);
-    setCardTotalCommission('');
+    clearCardFields();
     if (isEditMode) {
       setIsEditMode(false);
       setEditingJobIds([]);
     }
-    setSelectedCardKey(null);
   };
 
   const handleAutoGenerateRamaniCards = async () => {
@@ -1276,7 +1293,7 @@ export function JobForm() {
             <span className="njc-auto-id">Auto ID · <strong className="mono">{nextCardId}</strong></span>
           </div>
 
-          <form onSubmit={handleSubmit} className="njc-body">
+          <form ref={formTopRef} onSubmit={handleSubmit} className="njc-body">
 
             {/* Customer + Date */}
             <div className="njc-row-2">
@@ -1362,7 +1379,7 @@ export function JobForm() {
                     onClick={() => scanInputRef.current?.click()}
                     disabled={scanMutation.isPending}
                   >
-                    {scanMutation.isPending ? 'Reading DC…' : scanReview ? 'Re-scan DC' : 'Scan DC'}
+                    {scanMutation.isPending ? 'Reading DC…' : scannedPhoto ? 'Re-scan DC' : 'Scan DC'}
                   </button>
                   <span className={`dc-scan-hint${scanError ? ' is-error' : ''}`}>
                     {scanMutation.isPending
@@ -1370,7 +1387,7 @@ export function JobForm() {
                         ? 'Reading the DC number…'
                         : 'Reading the slip. This can take up to a minute.'
                       : scanError
-                        ? `Could not read the DC: ${scanError}`
+                        ? `Could not read the DC (${scanError})${scannedPhoto ? '. The photo is kept with this card.' : ''}`
                         : scanReview?.source === 'offline'
                           ? 'Only the DC number is read offline. Fill in the rest by hand; the photo is kept with the card.'
                           : scanReview
@@ -1381,7 +1398,7 @@ export function JobForm() {
                   </span>
                 </div>
                 {scanReview?.notice && <p className="dc-scan-notice">{scanReview.notice}</p>}
-                {scanReview && scannedPhoto && (
+                {scannedPhoto && (
                   <div className="dc-scan-review">
                     <button
                       type="button"
@@ -1391,7 +1408,7 @@ export function JobForm() {
                     >
                       <img className="dc-scan-thumb" src={scannedPhoto.previewUrl} alt="Scanned DC" />
                     </button>
-                    <dl className="dc-scan-fields">
+                    {scanReview && <dl className="dc-scan-fields">
                       {(
                         (scanReview.source === 'offline'
                           ? [['dcNo', scanReview.dcNo]]
@@ -1432,7 +1449,7 @@ export function JobForm() {
                           </dd>
                         </div>
                       ))}
-                    </dl>
+                    </dl>}
                   </div>
                 )}
                 <DcPhotoViewer
@@ -1524,7 +1541,9 @@ export function JobForm() {
             {/* RMP Handler (shown before commission block) */}
             {showRmpHandlerField && (
               <div className="form-group">
-                <label className="form-label">RMP Handler</label>
+                <label className="form-label">
+                  RMP Handler <span className="req-star">*</span>
+                </label>
                 <div className="seg-control rmp-seg">
                   {RMP_HANDLERS.map((handler) => (
                     <button
@@ -1826,10 +1845,21 @@ export function JobForm() {
               <button type="button" className="btn btn-secondary" onClick={handleReset} disabled={isSubmitting}>
                 Reset
               </button>
+              {!isEditMode && showRmpHandlerField && (
+                <button
+                  type="submit"
+                  value={SAVE_AND_NEXT}
+                  className="btn btn-secondary"
+                  disabled={submitDisabled}
+                  title="Save this card and start the next RMP slip with the same customer and date"
+                >
+                  Save &amp; next slip
+                </button>
+              )}
               <button
                 type="submit"
                 className="btn btn-accent"
-                disabled={!selectedCustomer || isSubmitting || (useWorkerCommission && sortedCommissionWorkers.length === 0)}
+                disabled={submitDisabled}
               >
                 {isSubmitting ? (isEditMode ? 'Updating...' : 'Saving...') : (
                   <>

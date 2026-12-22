@@ -1,4 +1,4 @@
-import { mkdtemp, readdir, readFile, rm } from 'node:fs/promises';
+import { mkdtemp, readdir, readFile, rm, utimes, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { Prisma, type PrismaClient } from '@prisma/client';
@@ -81,6 +81,32 @@ describe.skipIf(!isDisposableDatabase)('backup service', () => {
       .filter((key) => !Array.isArray(data[key]));
 
     expect(missing).toEqual([]);
+  });
+
+  it('expires old backups only when the new one holds data', async () => {
+    const oldName = 'slw-backup-20200202T000000Z-scheduled.json';
+    const oldPath = path.join(backupDir, oldName);
+    const longAgo = new Date('2020-02-02T00:00:00Z');
+    await writeFile(oldPath, '{}', 'utf8');
+    await utimes(oldPath, longAgo, longAgo);
+
+    await svc.createBackup({ mode: 'scheduled', triggeredBy: 'test' });
+    expect(await readdir(backupDir)).toContain(oldName);
+
+    const customer = await db.customer.create({
+      data: { name: 'Prune Co', shortCode: 'PRN', type: 'Monthly' },
+    });
+    await svc.createBackup({ mode: 'scheduled', triggeredBy: 'test' });
+    expect(await readdir(backupDir)).not.toContain(oldName);
+    await db.customer.delete({ where: { id: customer.id } });
+  });
+
+  it('makes up a missed backup, but not when a recent one exists', async () => {
+    const latest = await svc.createBackup({ mode: 'manual', triggeredBy: 'test' });
+    const takenAt = new Date(latest.createdAt).getTime();
+    expect(await svc.runMissedBackup(takenAt + 60 * 60 * 1000)).toBeNull();
+    const madeUp = await svc.runMissedBackup(takenAt + 25 * 60 * 60 * 1000);
+    expect(madeUp?.mode).toBe('scheduled');
   });
 
   it('restores every table exactly, including TDS deposits and DC photos', async () => {
@@ -175,7 +201,6 @@ describe.skipIf(!isDisposableDatabase)('backup service', () => {
     delete legacy.data.tdsRemittances;
     delete legacy.data.jobCardPhotos;
     delete legacy.data.agentProfiles;
-    const { writeFile } = await import('node:fs/promises');
     const legacyName = 'slw-backup-20200101T000000Z-manual.json';
     await writeFile(path.join(backupDir, legacyName), JSON.stringify(legacy), 'utf8');
 

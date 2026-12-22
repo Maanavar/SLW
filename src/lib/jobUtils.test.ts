@@ -1,11 +1,13 @@
 ﻿import { describe, expect, it } from 'vitest';
 import type { Customer, Job } from '@/types';
 import {
+  buildDcUpdateFields,
   calculateCustomerBalance,
   getJobFinalBillValue,
   getJobNetValue,
   getPaymentStatusFromAmounts,
   isDcApplicableCustomer,
+  vehicleNoMatches,
 } from './jobUtils';
 
 function createJob(overrides: Partial<Job> = {}): Job {
@@ -20,6 +22,34 @@ function createJob(overrides: Partial<Job> = {}): Job {
     ...overrides,
   };
 }
+
+describe('buildDcUpdateFields', () => {
+  it('sends null for cleared fields so the clear survives JSON', () => {
+    const body = JSON.stringify(
+      buildDcUpdateFields({ dcNo: ' ', vehicleNo: '', dcDate: '', dcApproval: true })
+    );
+    expect(JSON.parse(body)).toEqual({ dcNo: null, vehicleNo: null, dcDate: null, dcApproval: true });
+  });
+
+  it('trims and upper-cases what was entered', () => {
+    expect(
+      buildDcUpdateFields({ dcNo: ' 1101 ', vehicleNo: 'tn39cd2866 ', dcDate: '2026-11-30', dcApproval: false })
+    ).toEqual({ dcNo: '1101', vehicleNo: 'TN39CD2866', dcDate: '2026-11-30', dcApproval: false });
+  });
+});
+
+describe('vehicleNoMatches', () => {
+  it('ignores spaces and dashes on either side', () => {
+    expect(vehicleNoMatches('TN39CD2866', 'tn 39 cd')).toBe(true);
+    expect(vehicleNoMatches('TN 39-CD-2866', 'cd2866')).toBe(true);
+    expect(vehicleNoMatches('TN39CD2866', '9999')).toBe(false);
+  });
+
+  it('never matches on an empty query or a missing number', () => {
+    expect(vehicleNoMatches('TN39CD2866', ' - ')).toBe(false);
+    expect(vehicleNoMatches(null, 'tn')).toBe(false);
+  });
+});
 
 describe('jobUtils', () => {
   it('calculates final bill as amount plus commission', () => {

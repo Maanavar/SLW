@@ -5,7 +5,7 @@ import { useToast } from '@/hooks/useToast';
 import { Modal } from '@/components/ui/Modal';
 import { formatCurrency } from '@/lib/currencyUtils';
 import { getLocalDateString } from '@/lib/dateUtils';
-import { getJobPaidAmount, getPaymentStatusFromAmounts, isDcApplicableCustomer, isCommissionApplicableCustomer } from '@/lib/jobUtils';
+import { buildDcUpdateFields, getJobPaidAmount, getPaymentStatusFromAmounts, isDcApplicableCustomer, isCommissionApplicableCustomer } from '@/lib/jobUtils';
 import {
   isRmpCustomer as isRmpCustomerLabel,
   isWwCustomer as isWwCustomerLabel,
@@ -322,6 +322,11 @@ export function JobCardEditOverlay({ isOpen, jobs: jobsProp, onClose, onSave }: 
       return;
     }
 
+    if (showRmpHandlerField && !rmpHandler) {
+      toast.error('Error', 'Pick the RMP handler');
+      return;
+    }
+
     if (showDcFields && !dcNo.trim() && !dcApproval) {
       toast.error('Error', 'For DC customers, enter DC Number or mark DC waived');
       return;
@@ -414,10 +419,7 @@ export function JobCardEditOverlay({ isOpen, jobs: jobsProp, onClose, onSave }: 
         }
 
         if (showDcFields) {
-          payload.dcNo = dcNo || undefined;
-          payload.vehicleNo = vehicleNo.toUpperCase() || undefined;
-          payload.dcDate = dcDate || undefined;
-          payload.dcApproval = dcApproval;
+          Object.assign(payload, buildDcUpdateFields({ dcNo, vehicleNo, dcDate, dcApproval }));
         }
 
         payload.rmpHandler = showRmpHandlerField ? rmpHandler : null;

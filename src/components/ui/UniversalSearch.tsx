@@ -5,7 +5,7 @@ import { useResolvedJobs } from '@/hooks/useResolvedJobs';
 import { useCustomersQuery } from '@/hooks/useCustomersQuery';
 import { formatCurrency } from '@/lib/currencyUtils';
 import { groupJobsByCard } from '@/lib/reportUtils';
-import { getJobCardPaymentSummary, getJobFinalBillValue } from '@/lib/jobUtils';
+import { getJobCardPaymentSummary, getJobFinalBillValue, vehicleNoMatches } from '@/lib/jobUtils';
 import { Icon } from '@/components/ui/Icon';
 import './UniversalSearch.css';
 
@@ -175,7 +175,7 @@ export function UniversalSearch() {
       const matchesCard = cardId.includes(q);
       const matchesDc = dcNos.some((dc) => dc.toLowerCase().includes(q));
       const matchesCustomer = customerName.toLowerCase().includes(q);
-      const matchesVehicle = vehicleNos.some((vehicleNo) => vehicleNo.toLowerCase().includes(q));
+      const matchesVehicle = vehicleNos.some((vehicleNo) => vehicleNoMatches(vehicleNo, q));
 
       if (matchesCard || matchesDc || matchesCustomer || matchesVehicle) {
         const payment = getJobCardPaymentSummary(group.jobs);

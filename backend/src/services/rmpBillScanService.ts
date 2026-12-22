@@ -111,7 +111,8 @@ export function normalizeVehicleNo(value: string | null): { value: string | null
   const match = compact.match(/^([A-Z]{2})(\d{1,2})([A-Z]{0,3})(\d{1,4})$/);
   if (!match) return { value: compact, valid: false };
   const [, state, district, series, number] = match;
-  return { value: [state, district, series, number].filter(Boolean).join(' '), valid: true };
+  // The books hold vehicle numbers without spaces; keep scans in the same form.
+  return { value: `${state}${district}${series}${number}`, valid: true };
 }
 
 export function normalizeScanOutput(

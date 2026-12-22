@@ -217,6 +217,8 @@ select.form-input {
   display: flex;
   justify-content: space-between;
   align-items: center;
+  flex-wrap: wrap;
+  gap: 6px 10px;
 }
 
 .work-lines-title {
@@ -1100,4 +1102,18 @@ select.form-input {
   color: var(--red);
   font-size: 12px;
   font-weight: 600;
+}
+
+@media (max-width: 600px) {
+  /* The long flow-type labels otherwise push the whole form past the edge of a phone screen. */
+  .njc-body .seg-control {
+    height: auto;
+  }
+
+  .njc-body .seg-btn {
+    min-width: 0;
+    height: auto;
+    min-height: 32px;
+    white-space: normal;
+  }
 }

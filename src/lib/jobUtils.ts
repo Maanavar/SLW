@@ -313,3 +313,28 @@ export function getJobCardPaymentSummary(jobs: Job[]) {
     status: getPaymentStatusFromAmounts(paid, finalBill),
   };
 }
+
+/**
+ * DC columns for an edit. A cleared field has to be sent as null: undefined drops out of the
+ * JSON body and the old value silently survives the save.
+ */
+export function buildDcUpdateFields(fields: {
+  dcNo: string;
+  vehicleNo: string;
+  dcDate: string;
+  dcApproval: boolean;
+}): Pick<Job, 'dcNo' | 'vehicleNo' | 'dcDate' | 'dcApproval'> {
+  return {
+    dcNo: fields.dcNo.trim() || null,
+    vehicleNo: fields.vehicleNo.trim().toUpperCase() || null,
+    dcDate: fields.dcDate || null,
+    dcApproval: fields.dcApproval,
+  };
+}
+
+/** Finds "TN39CD2866" whether it was typed with spaces, dashes or neither. */
+export function vehicleNoMatches(vehicleNo: string | null | undefined, query: string): boolean {
+  const compact = (value: string) => value.toLowerCase().replace(/[^a-z0-9]/g, '');
+  const needle = compact(query);
+  return needle.length > 0 && compact(vehicleNo ?? '').includes(needle);
+}

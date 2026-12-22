@@ -30,6 +30,8 @@ services:
         condition: service_healthy
     environment:
       NODE_ENV: production
+      # Containers default to UTC, which put the 21:00 backup at 02:30 shop time.
+      TZ: Asia/Kolkata
       PORT: 3000
       DATABASE_URL: postgresql://slw_admin:${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD}@postgres:5432/slw_prod?schema=public
       CORS_ORIGIN: ${CORS_ORIGIN:-https://your-domain.example}

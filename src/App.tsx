@@ -18,6 +18,8 @@ import './App.css';
 export default function App() {
   const { sidebarCollapsed, mobileDrawerOpen, closeMobileDrawer } = useUIStore();
   const initializeData = useDataStore((state) => state.initializeData);
+  const syncError = useDataStore((state) => state.syncError);
+  const isLoading = useDataStore((state) => state.isLoading);
   const location = useLocation();
   const navigate = useNavigate();
   const hasRestoredRoute = useRef(false);
@@ -94,6 +96,19 @@ export default function App() {
       )}
 
       <div className="app-main">
+        {syncError && (
+          <div className="app-strip app-strip--error" role="alert">
+            Not connected to the SLW server. Nothing can be saved until it is back.
+            <button type="button" onClick={() => void initializeData()} disabled={isLoading}>
+              {isLoading ? 'Trying…' : 'Retry'}
+            </button>
+          </div>
+        )}
+        {import.meta.env.DEV && (
+          <div className="app-strip" role="note">
+            Practice copy: entries here do not reach the live books. Live SLW opens at https://localhost
+          </div>
+        )}
         <TopHeader />
 
         <main className="app-content">

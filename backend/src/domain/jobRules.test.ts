@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import {
   assertAgentDeductionsWithinAmount,
   assertJobNotAfterDcDate,
+  assertRmpHandlerPresent,
   derivePaymentStatus,
   normalizeJobMoney,
 } from './jobRules';
@@ -102,5 +103,12 @@ describe('assertJobNotAfterDcDate', () => {
 
   it('ignores a missing DC date', () => {
     expect(() => assertJobNotAfterDcDate('2026-11-03', null)).not.toThrow();
+  });
+});
+
+describe('assertRmpHandlerPresent', () => {
+  it('requires a handler', () => {
+    expect(() => assertRmpHandlerPresent(null)).toThrow(/handler/);
+    expect(() => assertRmpHandlerPresent('Raja')).not.toThrow();
   });
 });

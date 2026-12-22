@@ -21,7 +21,7 @@ if ($containerStatus -ne "true") {
 }
 
 # List available backups
-$backups = Get-ChildItem $BACKUP_DIR -Filter "slw_*.sql" | Sort-Object LastWriteTime -Descending
+$backups = Get-ChildItem $BACKUP_DIR -Filter "slw_*.sql" | Where-Object { $_.Name -notlike "slw_prod_*" } | Sort-Object LastWriteTime -Descending
 if (-not $backups) {
     Write-Host "No backups found in: $BACKUP_DIR" -ForegroundColor Red
     exit 1

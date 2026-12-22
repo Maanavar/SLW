@@ -154,7 +154,7 @@ function copyDirectory(): string | null {
  * set, each backup is also copied there. A failed copy never fails the backup itself — the primary
  * file is already safe — but it is logged so a dead share is noticed.
  */
-async function mirrorBackup(fileName: string, fullPath: string) {
+async function mirrorBackup(fileName: string, fullPath: string, options: { prune: boolean }) {
   const target = copyDirectory();
   if (!target) {
     return;
@@ -164,7 +164,9 @@ async function mirrorBackup(fileName: string, fullPath: string) {
     const tempPath = path.join(target, `${fileName}.tmp`);
     await copyFile(fullPath, tempPath);
     await rename(tempPath, path.join(target, fileName));
-    await pruneExpiredBackups(target);
+    if (options.prune) {
+      await pruneExpiredBackups(target);
+    }
   } catch (error) {
     console.error(
       `[backup] Could not copy ${fileName} to BACKUP_COPY_DIRECTORY:`,
@@ -302,8 +304,12 @@ export async function createBackup(options: {
   const tempPath = `${fullPath}.tmp`;
   await writeFile(tempPath, JSON.stringify(payload), 'utf8');
   await rename(tempPath, fullPath);
-  await pruneExpiredBackups();
-  await mirrorBackup(fileName, fullPath);
+  // A backup of an empty database must never push out the older ones that hold the books.
+  const holdsData = customers.length > 0 || jobs.length > 0;
+  if (holdsData) {
+    await pruneExpiredBackups();
+  }
+  await mirrorBackup(fileName, fullPath, { prune: holdsData });
 
   const fileStat = await stat(fullPath);
   return {
@@ -543,10 +549,24 @@ function queueNextScheduledBackup() {
   }, delayMs);
 }
 
+const CATCH_UP_AFTER_MS = 24 * 60 * 60 * 1000;
+
+/** The shop PC is often off at the scheduled time, so a missed day is made up at the next start. */
+export async function runMissedBackup(now = Date.now()): Promise<BackupListItem | null> {
+  const [latest] = await listBackups();
+  if (latest && now - new Date(latest.createdAt).getTime() < CATCH_UP_AFTER_MS) {
+    return null;
+  }
+  return createBackup({ mode: 'scheduled', triggeredBy: 'backup-catch-up' });
+}
+
 export function startBackupScheduler() {
   if (backupScheduler || env.backupScheduleHours <= 0) {
     return;
   }
+  void runMissedBackup().catch((error) => {
+    console.error('Catch-up backup failed:', error);
+  });
   queueNextScheduledBackup();
 }
 
